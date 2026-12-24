@@ -1,0 +1,51 @@
+# Codemagic builds. Start them by hand from the Codemagic dashboard; nothing here runs on push.
+workflows:
+  grainfall:
+    name: Grainfall (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: command -v xcodegen || brew install xcodegen
+      - name: Test the engine
+        script: make -j4 -C grainfall/Tests CC=clang test
+      - name: Make sure the Metal compiler is installed
+        script: |
+          # a separate download since Xcode 26; it has been known to hang, hence the 10 minute limit
+          xcrun metal --version >/dev/null 2>&1 || perl -e 'alarm 600; exec @ARGV' xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+      - name: Build the app (unsigned)
+        script: |
+          set -eo pipefail
+          cd grainfall
+          xcodegen generate
+          xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Release -sdk iphoneos \
+            CURRENT_PROJECT_VERSION=$PROJECT_BUILD_NUMBER CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build 2>&1 | tee device.log
+          mkdir -p dist/Payload
+          cp -R build/Release-iphoneos/Grainfall.app dist/Payload/
+          (cd dist && zip -qry Grainfall.ipa Payload)
+          du -sh dist/Payload/Grainfall.app dist/Grainfall.ipa
+      - name: Run it in the simulator and take screenshots
+        ignore_failure: true        # the IPA is already built by now, so a simulator hiccup should not lose it
+        script: |
+          set -eo pipefail
+          cd grainfall
+          xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Debug -sdk iphonesimulator \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build 2>&1 | tee simulator.log | tail -20
+          mkdir -p shots
+          DEV=$(xcrun simctl list devices available | grep -E "^ +iPhone" | head -1 | grep -oE "[0-9A-F]{8}-[0-9A-F-]{27}")
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV"
+          xcrun simctl install "$DEV" build/Debug-iphonesimulator/Grainfall.app
+          for demo in volcano vortex nuke thermal level1 level9 lists; do
+            xcrun simctl launch --terminate-running-process "$DEV" com.granttheant10.grainfall -demo $demo
+            sleep 6
+            xcrun simctl io "$DEV" screenshot shots/$demo.png
+          done
+          xcrun simctl spawn "$DEV" launchctl list | grep grainfall      # fails the step if the app crashed
+    artifacts:
+      - grainfall/dist/Grainfall.ipa
+      - grainfall/shots/*.png
+      - grainfall/*.log

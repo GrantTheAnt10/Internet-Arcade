@@ -43,7 +43,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         canvas.preferredFramesPerSecond = 60
         canvas.isMultipleTouchEnabled = true
         canvas.onBegan = { [unowned self] in began($0) }
-        canvas.onEnded = { [unowned self] in strokes[ObjectIdentifier($0)] = nil }
+        canvas.onEnded = { [unowned self] in ended($0) }
         goalLabel.font = .systemFont(ofSize: 14, weight: .semibold); goalLabel.textAlignment = .center; goalLabel.textColor = .white
         goalLabel.adjustsFontSizeToFitWidth = true; goalLabel.minimumScaleFactor = 0.6
         goalBar.progressTintColor = .systemGreen; goalBar.trackTintColor = UIColor(white: 1, alpha: 0.12)
@@ -66,6 +66,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         let goals: CGFloat = level == nil ? 0 : 34
         goalLabel.frame = CGRect(x: 12, y: bar.frame.maxY, width: w - 24, height: 24)
         goalBar.frame = CGRect(x: 24, y: bar.frame.maxY + 27, width: w - 48, height: 4)
+        goalLabel.isHidden = level == nil; goalBar.isHidden = level == nil
         let top = bar.frame.maxY + goals
         canvas.frame = CGRect(x: 0, y: top, width: w, height: paletteTop - top)
         if sandbox == nil, canvas.bounds.width > 0, canvas.bounds.height > 0 { openSandbox() }
@@ -126,6 +127,12 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if strokes.isEmpty, level == nil { undo.append(world.snapshot()); if undo.count > 12 { undo.removeFirst() }; undoButton.isEnabled = true }
         let p = touch.location(in: canvas); strokes[ObjectIdentifier(touch)] = p; canvas.live[ObjectIdentifier(touch)] = touch
         if palette.tool >= T_LIGHTNING { let c = cell(at: p, world); sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool)); holdTicks = 0 }
+    }
+    /// Draws the piece since the last step, so quick taps and flicks are not lost.
+    private func ended(_ touch: UITouch) {
+        guard let last = strokes.removeValue(forKey: ObjectIdentifier(touch)), touch.phase == .ended, let world, palette.tool < T_LIGHTNING else { return }
+        let a = cell(at: last, world), b = cell(at: touch.location(in: canvas), world)
+        sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(Self.brushes[brush]), Int32(palette.tool))
     }
     private func paint(_ world: World) {
         holdTicks += 1
@@ -203,7 +210,8 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     func importScene(from url: URL) {
         guard sandbox != nil else { pendingImport = url; return }
         let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        openScene(SceneStore.load(url))
+        let data = SceneStore.load(url)
+        if presentedViewController != nil { dismiss(animated: true) { [weak self] in self?.openScene(data) } } else { openScene(data) }
     }
     private func openScene(_ data: Data?) {
         if level != nil { leaveLevel() }

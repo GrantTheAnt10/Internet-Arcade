@@ -77,6 +77,11 @@ static void saving(void) {
     CHECK(sand_load(c, d, n) && sand_type_at(c, 30, 199) == M_SAND, "loading into another size");
     CHECK(!sand_load(b, d, n - 1) && !sand_load(b, (const uint8_t *)"nonsense", 8), "accepted a broken file");
     for (int r = 0; r < 200; r++) { for (int k = 0; k < 400; k++) d[8 + (size_t)rand() % (n - 8)] = (uint8_t)rand(); if (sand_load(b, d, n)) steps(b, 5); }
+    sand_clear(a); fill(a, 0, 70, 99, 119, M_SAND); int sand = sand_count(a, M_SAND);
+    sand_paint(a, 50, 55, 50, 55, 0, T_VORTEX); steps(a, 150);
+    CHECK(sand_count(a, M_SAND) < sand - 300, "vortex test scene has nothing in the air");
+    sand_save(a, d); sand_load(b, d, n);
+    CHECK(sand_count(b, M_SAND) == sand, "saving mid-vortex kept %d of %d sand", sand_count(b, M_SAND), sand);
     free(d); sand_free(a); sand_free(b); sand_free(c);
 }
 static void fuzz(void) {

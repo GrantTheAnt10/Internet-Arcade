@@ -32,6 +32,11 @@ final class ToolButton: UIControl {
     }
 }
 
+/// Scroll views do not take a drag away from a control by default, and here the controls cover everything.
+private final class ToolScroll: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+}
+
 /// Two scrolling rows of tools, with the eraser always in reach on the left.
 final class Palette: UIView {
     static let sandbox: [Int] = [
@@ -42,7 +47,7 @@ final class Palette: UIView {
     static let cell = CGSize(width: 56, height: 62)
     var onPick: ((Int) -> Void)?
     private(set) var tool = M_SAND
-    private let scroll = UIScrollView()
+    private let scroll = ToolScroll()
     private var eraser: ToolButton?, buttons: [ToolButton] = []
 
     override init(frame: CGRect) {

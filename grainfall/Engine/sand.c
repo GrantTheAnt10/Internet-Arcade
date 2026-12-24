@@ -667,6 +667,20 @@ void sand_save(const Sand *s, uint8_t *o) {
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
         o[3 * n + k] = (uint8_t)T; o[4 * n + k] = (uint8_t)((unsigned)T >> 8);
     }
+    // grains in mid-air (a blast, a vortex) are saved in the nearest free cell
+    for (int q = 0; q < s->ndebris; q++) {
+        const Debris *p = &s->debris[q]; int cx = (int)p->x - 1, cy = (int)p->y - 1; bool done = false;
+        for (int r = 0; r < (s->w > s->h ? s->w : s->h) && !done; r++)
+            for (int y = cy - r; y <= cy + r && !done; y++) for (int x = cx - r; x <= cx + r; x += (y == cy - r || y == cy + r || !r) ? 1 : 2 * r) {
+                if (!inside(s, x, y)) continue;
+                size_t j = (size_t)(y * s->w + x);
+                if (o[j] != M_EMPTY) continue;
+                int T = (int)lrintf(fmaxf(-300, fminf(8000, p->temp)));
+                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = p->c.tag & 31;
+                o[3 * n + j] = (uint8_t)T; o[4 * n + j] = (uint8_t)((unsigned)T >> 8);
+                done = true; break;
+            }
+    }
 }
 bool sand_load(Sand *s, const uint8_t *p, size_t len) {
     if (len < 8 || memcmp(p, MAGIC, 4)) return false;

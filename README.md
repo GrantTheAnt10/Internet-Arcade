@@ -92,4 +92,4 @@ Touch buttons appear on touch screens when the game is opened on its own; inside
 
 The simulation is plain C (`Engine/`), drawing is Metal, and the interface is UIKit. Only 16x16 chunks where something is happening get simulated, so a settled scene costs almost nothing. `make -j4 -C grainfall/Tests test` runs the engine tests on any computer, including a scripted solution for every level, and `make -C grainfall/Tests bench` prints timings.
 
-The Grainfall workflow tests the engine, takes simulator screenshots and builds an unsigned IPA. Pushes to `main` publish it as a release. To build it yourself on a Mac: `cd grainfall && xcodegen generate && open Grainfall.xcodeproj`, then pick your signing team.
+The Grainfall workflow tests the engine, takes simulator screenshots and builds an unsigned IPA. Pushes to `main` publish it as a release. `codemagic.yaml` does the same build on Codemagic, started by hand from its dashboard. To build it yourself on a Mac: `cd grainfall && xcodegen generate && open Grainfall.xcodeproj`, then pick your signing team.
