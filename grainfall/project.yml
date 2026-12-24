@@ -51,6 +51,4 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
         HEADER_SEARCH_PATHS: Engine
         GCC_OPTIMIZATION_LEVEL: "3"     # the engine is always fully optimised, even in debug builds
-        CODE_SIGNING_ALLOWED: "NO"
-        CODE_SIGNING_REQUIRED: "NO"
-        CODE_SIGN_IDENTITY: ""
+        CODE_SIGN_STYLE: Automatic

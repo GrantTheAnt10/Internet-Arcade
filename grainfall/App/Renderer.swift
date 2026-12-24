@@ -1,7 +1,7 @@
 import MetalKit
 
 /// Uploads the simulation's pixels and draws them as one textured quad.
-final class Renderer {
+@MainActor final class Renderer {
     private struct Uniforms { var shake: SIMD2<Float>; var texels: SIMD2<Float>; var flash: Float; var pixelsPerCell: Float }
     private static let inFlight = 3
 

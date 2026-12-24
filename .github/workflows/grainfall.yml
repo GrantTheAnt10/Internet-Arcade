@@ -33,7 +33,7 @@ jobs:
           set -o pipefail
           xcodegen generate
           xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Debug -sdk iphonesimulator \
-            ARCHS=arm64 SYMROOT="$PWD/build" build | grep -E "error|warning|BUILD" || test -d build/Debug-iphonesimulator/Grainfall.app
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build | grep -E "error|warning|BUILD" || test -d build/Debug-iphonesimulator/Grainfall.app
       - name: Run it and take screenshots
         working-directory: grainfall
         run: |
@@ -65,7 +65,7 @@ jobs:
           set -o pipefail
           xcodegen generate
           xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Release -sdk iphoneos \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} SYMROOT="$PWD/build" build | tail -40
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build | tail -40
           mkdir -p dist/Payload
           cp -R build/Release-iphoneos/Grainfall.app dist/Payload/
           (cd dist && zip -qry Grainfall.ipa Payload)
