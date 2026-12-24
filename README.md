@@ -87,7 +87,7 @@ Touch buttons appear on touch screens when the game is opened on its own; inside
 
 `grainfall/` is a separate iPhone and iPad app: a falling-sand sandbox with no ads, no purchases and no network access. It is not part of the web arcade.
 
-- Sandbox mode has 30 materials that react with each other, plus lightning, a bomb, a nuke, a black hole and a vortex. Draw with several fingers, tilt the phone to turn gravity, and switch on thermal vision to see the heat. Scenes can be saved, shared as `.grain` files and imported. The app reopens on whatever you left behind.
+- Sandbox mode has 29 materials that react with each other, plus lightning, a bomb, a nuke, a black hole and a vortex. Draw with several fingers, tilt the phone to turn gravity, and switch on thermal vision to see the heat. Scenes can be saved, shared as `.grain` files and imported. The app reopens on whatever you left behind.
 - Campaign mode has 12 puzzles with limited supplies. Your sandbox is left alone while you play them.
 
 The simulation is plain C (`Engine/`), drawing is Metal, and the interface is UIKit. Only 16x16 chunks where something is happening get simulated, so a settled scene costs almost nothing. `make -j4 -C grainfall/Tests test` runs the engine tests on any computer, including a scripted solution for every level, and `make -C grainfall/Tests bench` prints timings.
