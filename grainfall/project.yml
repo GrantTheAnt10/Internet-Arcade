@@ -1,0 +1,56 @@
+# XcodeGen spec:  cd grainfall && xcodegen generate && open Grainfall.xcodeproj
+name: Grainfall
+options:
+  bundleIdPrefix: com.granttheant10
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  Grainfall:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Engine
+        excludes: ["*.inc"]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Grainfall
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Grainfall scene
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.granttheant10.grainfall.scene]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.granttheant10.grainfall.scene
+            UTTypeDescription: Grainfall scene
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [grain]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.granttheant10.grainfall
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
+        HEADER_SEARCH_PATHS: Engine
+        GCC_OPTIMIZATION_LEVEL: "3"     # the engine is always fully optimised, even in debug builds
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

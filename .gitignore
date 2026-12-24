@@ -4,3 +4,8 @@ ios/build/
 ios/*.xcodeproj/
 ios/InternetArcade/Info.plist
 dist/
+grainfall/*.xcodeproj/
+grainfall/App/Info.plist
+grainfall/build/
+grainfall/dist/
+grainfall/shots/

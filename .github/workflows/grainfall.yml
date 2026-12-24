@@ -1,0 +1,88 @@
+name: Grainfall
+
+on:
+  push:
+    paths:
+      - 'grainfall/**'
+      - '.github/workflows/grainfall.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: grainfall-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j4 -C grainfall/Tests CC=gcc test
+      - run: make -C grainfall/Tests CC=gcc bench
+
+  screenshots:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build for the simulator
+        working-directory: grainfall
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Debug -sdk iphonesimulator \
+            ARCHS=arm64 SYMROOT="$PWD/build" build | grep -E "error|warning|BUILD" || test -d build/Debug-iphonesimulator/Grainfall.app
+      - name: Run it and take screenshots
+        working-directory: grainfall
+        run: |
+          mkdir -p shots
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 1[5-9]" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV"
+          xcrun simctl install "$DEV" build/Debug-iphonesimulator/Grainfall.app
+          for demo in volcano vortex nuke thermal level1 level9 lists; do
+            xcrun simctl launch --terminate-running-process "$DEV" com.granttheant10.grainfall -demo $demo
+            sleep 6
+            xcrun simctl io "$DEV" screenshot shots/$demo.png
+          done
+          xcrun simctl spawn "$DEV" launchctl list | grep grainfall     # fails the job if the app crashed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Grainfall-screenshots
+          path: grainfall/shots
+
+  ipa:
+    needs: engine
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build (unsigned)
+        working-directory: grainfall
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Grainfall.xcodeproj -target Grainfall -configuration Release -sdk iphoneos \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} SYMROOT="$PWD/build" build | tail -40
+          mkdir -p dist/Payload
+          cp -R build/Release-iphoneos/Grainfall.app dist/Payload/
+          (cd dist && zip -qry Grainfall.ipa Payload)
+          du -sh dist/Payload/Grainfall.app dist/Grainfall.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grainfall-ipa
+          path: grainfall/dist/Grainfall.ipa
+      - name: Publish a release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: grainfall-build-${{ github.run_number }}
+          name: Grainfall for iOS (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: grainfall/dist/Grainfall.ipa
+          body: |
+            Unsigned iOS build of Grainfall (commit ${{ github.sha }}). Install it with a sideloading tool that
+            signs it with your own Apple ID, such as AltStore or Sideloadly.

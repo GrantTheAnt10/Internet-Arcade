@@ -82,3 +82,14 @@ Touch buttons appear on touch screens when the game is opened on its own; inside
 - Ruts are stamped into a render target and shaded with bump and parallax, so the racing lines deepen lap after lap. Roost, dust and mud spray are particles.
 - Mud builds up on the bike and rider while you ride, more from mud pits, other riders' roost, hard landings and crashes.
 - All textures are generated at load time: dirt, clay, grass, nylon, leather, brushed aluminium, grime and tyre knobs.
+
+## Grainfall (native iOS app)
+
+`grainfall/` is a separate iPhone and iPad app: a falling-sand sandbox with no ads, no purchases and no network access. It is not part of the web arcade.
+
+- Sandbox mode has 30 materials that react with each other, plus lightning, a bomb, a nuke, a black hole and a vortex. Draw with several fingers, tilt the phone to turn gravity, and switch on thermal vision to see the heat. Scenes can be saved, shared as `.grain` files and imported. The app reopens on whatever you left behind.
+- Campaign mode has 12 puzzles with limited supplies. Your sandbox is left alone while you play them.
+
+The simulation is plain C (`Engine/`), drawing is Metal, and the interface is UIKit. Only 16x16 chunks where something is happening get simulated, so a settled scene costs almost nothing. `make -j4 -C grainfall/Tests test` runs the engine tests on any computer, including a scripted solution for every level, and `make -C grainfall/Tests bench` prints timings.
+
+The Grainfall workflow tests the engine, takes simulator screenshots and builds an unsigned IPA. Pushes to `main` publish it as a release. To build it yourself on a Mac: `cd grainfall && xcodegen generate && open Grainfall.xcodeproj`, then pick your signing team.
