@@ -10,9 +10,11 @@ enum {
     M_EMPTY = 0, M_SAND, M_WATER, M_STONE, M_BRICK, M_STEAM, M_FIRE, M_SMOKE, M_LAVA, M_GUNPOWDER,
     M_ICE, M_SNOW, M_WOOD, M_COAL, M_METAL, M_ACID, M_OIL, M_PLANT, M_GLASS, M_SALT,
     M_BRINE, M_ASH, M_FUSE, M_TNT, M_GAS, M_NITRO, M_CRYO, M_GRAVEL, M_MOLTEN_GLASS, M_MOLTEN_METAL,
-    M_CLONER, M_DRAIN, M_EDGE, M_COUNT,
+    M_CLONER, M_DRAIN, M_EDGE,
+    M_BLOCK,        // masonry people make out of a powder, which `aux` remembers
+    M_COUNT,
     // tools that are not cells
-    T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX
+    T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK
 };
 
 typedef struct Sand Sand;
@@ -43,10 +45,16 @@ int sand_count(const Sand *s, int type);
 int sand_awake_chunks(const Sand *s);
 
 /// Effects since the last call; reading resets them.
-typedef struct { float boom; int zaps; } SandEvents;
+typedef struct { float boom; int zaps, built, born, died; } SandEvents;
 SandEvents sand_take_events(Sand *s);
 float sand_shake(const Sand *s);
 float sand_flash(const Sand *s);
+
+// ---- people ----
+enum { TOWN_NONE, TOWN_SETTLING, TOWN_BUILDING, TOWN_HUNGRY, TOWN_NO_ROOM, TOWN_FINISHED };
+typedef struct { int people, homes, houses, towers, tallest, status; } SandTown;
+/// `homes` is how many people the finished buildings can hold, `tallest` the floors of the highest tower.
+SandTown sand_town(const Sand *s);
 
 size_t sand_save_size(const Sand *s);
 void sand_save(const Sand *s, uint8_t *out);

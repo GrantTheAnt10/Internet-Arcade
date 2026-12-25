@@ -7,7 +7,7 @@ private final class Sounds {
     private let queue = DispatchQueue(label: "sound", qos: .userInitiated)
     private let engine = AVAudioEngine()
     private var players: [AVAudioPlayerNode] = [], next = 0, ready = false
-    private(set) var boom: AVAudioPCMBuffer?, zap: AVAudioPCMBuffer?, win: AVAudioPCMBuffer?
+    private(set) var boom: AVAudioPCMBuffer?, zap: AVAudioPCMBuffer?, win: AVAudioPCMBuffer?, done: AVAudioPCMBuffer?, pop: AVAudioPCMBuffer?
 
     private func start() {
         if ready { if !engine.isRunning { try? engine.start() }; return }
@@ -38,6 +38,14 @@ private final class Sounds {
         win = make(0.9) { t in
             let k = min(3, Int(t / 0.11)), local = t - Double(k) * 0.11
             return Float(sin(2 * Double.pi * notes[k] * t) * exp(-local * 5) * 0.35)
+        }
+        done = make(0.45) { t in                // a building is finished: two bell notes
+            let second = t > 0.09, local: Double = second ? t - 0.09 : t, pitch: Double = second ? 987.77 : 659.25
+            return Float(sin(2 * Double.pi * pitch * t) * exp(-local * 11) * 0.3)
+        }
+        pop = make(0.09) { t in                 // a child is born: a quick upward blip
+            let phase: Double = 420 * t + 3200 * t * t
+            return Float(sin(2 * Double.pi * phase) * exp(-t * 32) * 0.35)
         }
         for _ in 0 ..< 6 { let p = AVAudioPlayerNode(); engine.attach(p); engine.connect(p, to: engine.mainMixerNode, format: format); players.append(p) }
         try? engine.start()
@@ -71,7 +79,16 @@ private final class Sounds {
             heavy.impactOccurred(intensity: CGFloat(min(1, 0.3 + e.boom / 60)))
             sounds.play({ $0.boom }, min(1, 0.25 + e.boom / 70))
         }
+        town(e)
         if e.zaps > 0 { light.impactOccurred(); sounds.play({ $0.zap }, 0.5) }
+    }
+    /// Kept apart, because a big city finishes something every few seconds.
+    private var lastTown = 0.0
+    func town(_ e: SandEvents) {
+        let now = CACurrentMediaTime()
+        guard e.built + e.born > 0, now - lastTown > 0.6 else { return }
+        lastTown = now
+        if e.built > 0 { light.impactOccurred(); sounds.play({ $0.done }, 0.4) } else { sounds.play({ $0.pop }, 0.25) }
     }
     func won() { UINotificationFeedbackGenerator().notificationOccurred(.success); sounds.play({ $0.win }, 0.7) }
 }

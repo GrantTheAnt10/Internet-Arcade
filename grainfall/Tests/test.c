@@ -44,7 +44,7 @@ static void level(void) {               // water finds its level, and oil ends u
 }
 static void reactions(void) {
     Sand *s = sand_create(100, 100, 3);
-    fill(s, 0, 95, 99, 99, M_WATER); fill(s, 40, 60, 60, 70, M_LAVA); steps(s, 900);
+    fill(s, 0, 95, 99, 99, M_WATER); fill(s, 40, 60, 60, 70, M_LAVA); steps(s, 2400);
     CHECK(sand_count(s, M_STONE) > 100, "lava in water made %d stone", sand_count(s, M_STONE));
     sand_clear(s); fill(s, 20, 80, 80, 99, M_WOOD); fill(s, 45, 75, 55, 79, M_FIRE); steps(s, 3000);
     CHECK(sand_count(s, M_WOOD) < 300, "wood left: %d", sand_count(s, M_WOOD));
@@ -85,11 +85,11 @@ static void saving(void) {
     free(d); sand_free(a); sand_free(b); sand_free(c);
 }
 static void fuzz(void) {
-    static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX};
+    static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK, T_FOLK, T_FOLK};
     for (int seed = 1; seed <= 12; seed++) {
         srand((unsigned)seed); Sand *s = sand_create(60 + seed * 17, 80 + seed * 13, (uint32_t)seed);
         for (int k = 0; k < 1500; k++) {
-            int t = rand() % 60 ? rand() % M_EDGE : tools[rand() % 5], w = sand_width(s), h = sand_height(s);
+            int t = rand() % 60 ? rand() % M_COUNT : tools[rand() % 8], w = sand_width(s), h = sand_height(s);
             sand_paint(s, rand() % (w + 40) - 20, rand() % (h + 40) - 20, rand() % (w + 40) - 20, rand() % (h + 40) - 20, rand() % 7, t);
             if (rand() % 100 == 0) sand_set_gravity(s, rand());
             sand_step(s);
@@ -132,6 +132,59 @@ static void solve(int only) {
     }
 }
 
+static void give(Sand *s, int x, int y, int mat) { for (int k = 0; k < 8; k++) sand_paint(s, x - 8, y, x + 8, y, 5, mat); }
+static int masonry(Sand *s) { int n = 0; for (int t = M_EMPTY + 1; t < M_COUNT; t++) if (t != M_EDGE && t != M_FIRE && t != M_SMOKE) n += sand_count(s, t); return n; }
+static void city(int m) {
+    static const int mats[] = {M_SAND, M_BRICK, M_WOOD, M_METAL, M_STONE, M_SNOW, M_GRAVEL, M_COAL, M_PLANT, M_GLASS};
+    {                                                   // any material will do: they build, multiply and grow the town
+        Sand *s = sand_create(262, 363, (uint32_t)m + 40); srand((unsigned)m);
+        for (int k = 0; k < 5; k++) sand_paint(s, 110 + k * 8, 340, 110 + k * 8, 340, 0, T_FOLK);
+        SandTown w = {0}; int tallest = 0;
+        for (int t = 0; t < 9000; t++) { if (t % 200 == 0) give(s, 20 + rand() % 220, 300, mats[m]); sand_step(s); }
+        w = sand_town(s); tallest = w.tallest;
+        printf("%-9s %3d people, %d houses, %d towers, tallest %d\n", sand_name(mats[m]), w.people, w.houses, w.towers, tallest);
+        CHECK(w.people > 7, "%s: only %d people", sand_name(mats[m]), w.people); CHECK(w.towers > 0 && tallest >= 3, "%s: no tower", sand_name(mats[m]));
+        char n[32]; snprintf(n, sizeof n, "city_%s", sand_name(mats[m])); shot(s, n, false);
+        // a round trip through a save keeps the town
+        size_t len = sand_save_size(s); uint8_t *d = malloc(len); sand_save(s, d); Sand *c = sand_create(262, 363, 3), *q = sand_create(200, 300, 3);
+        CHECK(sand_load(c, d, len), "town did not load"); SandTown v = sand_town(c);
+        CHECK(v.people == w.people && abs(v.houses - w.houses) < 2 && abs(v.towers - w.towers) < 2, "a save changed the town: %d/%d people, %d/%d houses, %d/%d towers", v.people, w.people, v.houses, w.houses, v.towers, w.towers);
+        CHECK(!sand_load(q, d, len - 1), "accepted a cut-off town"); CHECK(sand_load(q, d, len), "town did not load into a smaller world"); steps(q, 300); steps(c, 300);
+        for (int r = 0; r < 60; r++) { for (int k = 0; k < 60; k++) d[262 * 363 * 5 + 8 + 10 + (size_t)rand() % (len - 262 * 363 * 5 - 18)] = (uint8_t)rand(); if (sand_load(q, d, len)) steps(q, 40); }
+        free(d); sand_free(q); sand_free(c);
+        // tilting the phone throws people about but does not wipe them out
+        int before = sand_town(s).people; for (int g = 1; g < 9; g++) { sand_set_gravity(s, g); steps(s, 120); } CHECK(sand_town(s).people >= before * 3 / 4, "tilting killed %d of %d", before - sand_town(s).people, before);
+        // and a nuke does what a nuke does, after which the survivors or newcomers rebuild
+        sand_take_events(s); for (int y = 200; y < 320; y++) sand_paint(s, 0, y, 261, y, 0, M_EMPTY); for (int k = 0; k < 10; k++) sand_paint(s, 108 + k * 5, 340, 108 + k * 5, 340, 0, T_FOLK); steps(s, 150); sand_take_events(s); sand_paint(s, 131, 330, 131, 330, 0, T_NUKE); steps(s, 400); CHECK(sand_take_events(s).died >= 7, "a nuke hardly killed anybody"); shot(s, "city_nuked", false);
+        for (int k = 0; k < 4; k++) sand_paint(s, 100 + k * 9, 100, 100 + k * 9, 100, 0, T_FOLK);
+        for (int t = 0; t < 7200; t++) { if (t % 200 == 0) give(s, 20 + rand() % 220, 300, M_BRICK); sand_step(s); }
+        w = sand_town(s); CHECK(w.houses + w.towers > 0, "nothing rebuilt after a nuke (%d people)", w.people); shot(s, "city_rebuilt", false);
+        sand_free(s);
+    }
+}
+static void people(void) {
+    Sand *s = sand_create(200, 200, 2);
+    for (int k = 0; k < 5; k++) sand_paint(s, 80 + k * 8, 190, 80 + k * 8, 190, 0, T_FOLK);
+    steps(s, 1500); CHECK(sand_town(s).status == TOWN_HUNGRY, "with nothing to build with they are not asking for material: %d", sand_town(s).status); CHECK(!masonry(s), "material out of thin air");
+    fill(s, 20, 150, 60, 199, M_STONE); int n = masonry(s); steps(s, 4000); int now = masonry(s);
+    CHECK(now <= n && now > n - 400, "%d cells of stone became %d", n, now);     // the rest is in people's hands
+    int was = sand_town(s).people; sand_paint(s, 0, 180, 199, 180, 11, M_EMPTY); sand_paint(s, 0, 195, 199, 195, 11, M_EMPTY); CHECK(sand_town(s).people < was, "the eraser leaves people");
+    sand_clear(s); CHECK(!sand_town(s).people && sand_save_size(s) == 8 + 200 * 200 * 5, "clear left a town behind");
+    for (int k = 0; k < 10; k++) sand_paint(s, 60 + k * 8, 190, 60 + k * 8, 190, 0, T_FOLK);
+    fill(s, 0, 170, 199, 199, M_LAVA); steps(s, 200); CHECK(!sand_town(s).people, "%d people survived a lava bath", sand_town(s).people);
+    sand_clear(s); for (int k = 0; k < 10; k++) sand_paint(s, 60 + k * 8, 190, 60 + k * 8, 190, 0, T_FOLK);
+    fill(s, 0, 150, 199, 199, M_WATER); steps(s, 1200); CHECK(sand_town(s).people >= 8, "%d of 10 swam", sand_town(s).people);
+    sand_clear(s); fill(s, 60, 140, 63, 199, M_BRICK); fill(s, 120, 140, 123, 199, M_BRICK); fill(s, 60, 136, 123, 139, M_BRICK);
+    for (int k = 0; k < 4; k++) sand_paint(s, 75 + k * 9, 190, 75 + k * 9, 190, 0, T_FOLK);
+    steps(s, 4000); CHECK(sand_town(s).people >= 4 && sand_town(s).houses + sand_town(s).towers > 0, "shut in a brick room they did not use the bricks");
+    sand_free(s);
+}
+static void lavaTime(void) {            // lava has to stay molten long enough to run somewhere
+    Sand *s = sand_create(200, 160, 7); for (int k = 0; k < 80; k++) fill(s, 100 - k, 60 + k, 100 + k, 60 + k, M_STONE); fill(s, 92, 30, 108, 50, M_LAVA);
+    int n = sand_count(s, M_LAVA); steps(s, 60 * 25); CHECK(sand_count(s, M_LAVA) > n / 2, "lava on a hill: %d of %d left after 25 s", sand_count(s, M_LAVA), n);
+    steps(s, 60 * 150); CHECK(!sand_count(s, M_LAVA), "lava never sets"); sand_free(s);
+}
+
 static void bench(const char *name, void (*setup)(Sand *), int n) {
     Sand *s = sand_create(260, 440, 11); setup(s); double worst = 0, sum = 0, draw = 0;
     uint32_t *p = malloc(260 * 440 * 4), *g = malloc((size_t)(sand_glow_width(s) * sand_glow_height(s)) * 4);
@@ -145,16 +198,19 @@ static void bVolcano(Sand *s) { for (int k = 0; k < 160; k++) fill(s, 130 - k * 
 static void bNuke(Sand *s) { fill(s, 0, 260, 259, 439, M_SAND); fill(s, 60, 200, 120, 259, M_BRICK); fill(s, 150, 220, 230, 259, M_WOOD); fill(s, 0, 240, 50, 259, M_WATER); sand_paint(s, 130, 160, 130, 160, 0, T_NUKE); }
 static void bHole(Sand *s) { bNuke(s); sand_clear(s); fill(s, 0, 260, 259, 439, M_SAND); sand_paint(s, 130, 200, 130, 200, 0, T_HOLE); }
 
+static void bCity(Sand *s) { for (int k = 0; k < 9; k++) sand_paint(s, 90 + k * 8, 420, 90 + k * 8, 420, 0, T_FOLK); for (int t = 0; t < 20000; t++) { if (t % 100 == 0) give(s, 20 + rand() % 220, 380, t % 300 ? M_BRICK : M_SAND); sand_step(s); } }
 static void bVortex(Sand *s) { fill(s, 0, 260, 259, 439, M_SAND); fill(s, 60, 240, 200, 259, M_WATER); sand_paint(s, 130, 230, 130, 230, 0, T_VORTEX); }
 
 int main(int argc, char **argv) {
     // usage: test <part>, where a part is a name below or a level number from 1. The Makefile runs them in parallel.
     const char *part = argc > 1 ? argv[1] : "";
     if (!strcmp(part, "conservation")) conservation();
-    else if (!strcmp(part, "rules")) { level(); reactions(); saving(); }
+    else if (!strcmp(part, "rules")) { level(); reactions(); saving(); lavaTime(); }
+    else if (!strcmp(part, "people")) people();
     else if (!strcmp(part, "fuzz")) fuzz();
+    else if (!strncmp(part, "city", 4)) city(atoi(part + 4) % 10);
     else if (atoi(part) >= 1 && atoi(part) <= sand_level_count()) solve(atoi(part) - 1);
-    else if (!strcmp(part, "bench")) { bench("settled", bSettled, 600); bench("falling", bFalling, 300); bench("volcano", bVolcano, 600); bench("nuke", bNuke, 150); bench("hole", bHole, 300); bench("vortex", bVortex, 300); }
+    else if (!strcmp(part, "bench")) { bench("settled", bSettled, 600); bench("falling", bFalling, 300); bench("volcano", bVolcano, 600); bench("nuke", bNuke, 150); bench("hole", bHole, 300); bench("vortex", bVortex, 300); bench("city", bCity, 600); }
     else { puts("unknown part"); return 2; }
     printf("%s: %s\n", part, fails ? "FAILED" : "ok"); return fails != 0;
 }

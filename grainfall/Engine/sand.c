@@ -9,13 +9,36 @@
 #define MAX_BOOMS 256
 #define MAX_ENTS 16
 #define MAX_BOLT 512
+#define MAX_FOLK 300
+#define MAX_LOTS 40
+#define MAX_PUFFS 48
 #define ROOM 20.0f          // resting temperature
+#ifndef LAVA_MASS
+#define LAVA_MASS 4.0f      // how many times more heat lava holds than anything else, so it stays molten long enough to flow
+#endif
 
 typedef struct { uint8_t type, aux, tag, vel; } Cell;   // aux: fuel, life or glow, depending on type
 typedef struct { float x, y, vx, vy, temp; Cell c; } Debris;
 typedef struct { int x, y; float r; } Boom;
 typedef struct { int kind, life; float x, y, v; } Ent;
 typedef struct { int x0, y0, x1, y1; } Rect;
+typedef struct {                    // a person; see town.inc
+    float x, y, vx, vy, hp;         // feet
+    int16_t tx, ty, timer, foot;    // column and row being worked on, time left for it, row the ladder stands on
+    uint16_t age;
+    uint8_t job, load, count, lot;  // what they are doing, what is in their hands, whose building (number + 1)
+    uint8_t look, rest, stroll, inside;
+    int8_t face;
+    bool air, climb, ladder, pane, eaten;
+} Folk;
+typedef struct {                    // a building and its strip of land
+    int16_t x, base, top;           // first column, ground floor row, highest planned row
+    int16_t low, lowGlass, hookX, hook, adrift;
+    int walls, glass, have;         // cells missing, cells standing
+    uint8_t floors, look, theme;    // floors 0 = a house
+    bool done;
+} Lot;
+typedef struct { float x, y; int kind, life; } Puff;
 
 enum { NONE, POWDER, LIQUID, GASEOUS, STATIC };
 enum { ACIDPROOF = 1, CONDUCTS = 2, EXPLOSIVE = 4 };
@@ -64,6 +87,7 @@ static const Mat MAT[M_COUNT] = {
     [M_MOLTEN_METAL] = {"Hot metal", LIQUID,  98, 14, CONDUCTS,                1,    .2f,  .0005f, 1500,  0,   0,   0,    255,150,60, 24},
     [M_CLONER]       = {"Cloner",    STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    204,162,20, 10},
     [M_DRAIN]        = {"Drain",     STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    92, 40, 128,10},
+    [M_BLOCK]        = {"Masonry",   STATIC,  0,  0,  0,                       3,    .02f, .003f,  ROOM,  0,   0,   0,    200,170,90, 0},
     [M_EDGE]         = {"Edge",      STATIC,  0,  0,  ACIDPROOF,               1e9f, 0,    0,      ROOM,  0,   0,   0,    0,  0,  0,  0},
 };
 
@@ -84,6 +108,11 @@ struct Sand {
     int bolt[MAX_BOLT], nbolt, boltLife;
     float shake, flash; SandEvents ev;
     float *glowA, *glowB; int gw, gh;
+    uint8_t *plan, *lotOf, *wet, *shun;     // blueprint per cell, then per column: lot number + 1, deep water, bad luck there lately
+    int16_t *street, *above, *dig, *level0, *near, *pickY, *pickCost; uint16_t *claims; int lo, hi, folkX;
+    Folk folk[MAX_FOLK]; int nfolk; Lot lots[MAX_LOTS]; int nlots; Puff puffs[MAX_PUFFS]; int npuffs;
+    int era, turn, mood, cheer;
+    uint32_t *sky;
     int level, left[LEVEL_TOOLS], winTicks; float progress; int levelBase;
 };
 
@@ -135,6 +164,8 @@ static inline void swapCells(Sand *s, int a, int b) {
 }
 
 /* ---------- setup ---------- */
+static void clearTown(Sand *s);
+static void makeSky(Sand *s);
 static void setEdges(Sand *s) {
     for (int y = 0; y < s->rows; y++) for (int x = 0; x < s->stride; x++)
         if (!x || !y || x == s->stride - 1 || y == s->rows - 1) s->cells[y * s->stride + x] = (Cell){M_EDGE, 0, 0, 0};
@@ -149,6 +180,7 @@ void sand_clear(Sand *s) {
     size_t c = (size_t)(s->cw * s->ch);
     memset(s->next, 1, c); memset(s->awake, 0, c); memset(s->hot, 0, c); memset(s->hotNext, 0, c);
     s->ndebris = s->nbooms = s->nents = s->nbolt = s->boltLife = 0; s->shake = s->flash = 0;
+    clearTown(s);
 }
 Sand *sand_create(int w, int h, uint32_t seed) {
     Sand *s = calloc(1, sizeof *s);
@@ -161,6 +193,10 @@ Sand *sand_create(int w, int h, uint32_t seed) {
     s->debris = calloc(MAX_DEBRIS, sizeof(Debris));
     s->gw = (w + 3) / 4; s->gh = (h + 3) / 4;
     s->glowA = calloc((size_t)(s->gw * s->gh * 3), 4); s->glowB = calloc((size_t)(s->gw * s->gh * 3), 4);
+    s->plan = calloc(n, 1); s->sky = calloc((size_t)(w * h), 4);
+    size_t c2 = (size_t)s->stride; s->lotOf = calloc(c2 * 3, 1); s->wet = s->lotOf + c2; s->shun = s->wet + c2;
+    s->street = calloc(c2 * 8, 2); s->above = s->street + c2; s->dig = s->above + c2; s->level0 = s->dig + c2; s->near = s->level0 + c2; s->pickY = s->near + c2; s->pickCost = s->pickY + c2; s->claims = (uint16_t *)(s->pickCost + c2);
+    makeSky(s);
     s->rng = seed ? seed : 1; s->level = -1;
     for (int k = 0; k < 8; k++) s->d[k] = DY[k] * s->stride + DX[k];
     sand_clear(s);
@@ -169,7 +205,8 @@ Sand *sand_create(int w, int h, uint32_t seed) {
 void sand_free(Sand *s) {
     if (!s) return;
     free(s->cells); free(s->temp); free(s->temp2); free(s->awake); free(s->next); free(s->hot); free(s->hotNext);
-    free(s->ripple); free(s->seen); free(s->seenCost); free(s->queue); free(s->debris); free(s->glowA); free(s->glowB); free(s);
+    free(s->ripple); free(s->seen); free(s->seenCost); free(s->queue); free(s->debris); free(s->glowA); free(s->glowB);
+    free(s->plan); free(s->sky); free(s->lotOf); free(s->street); free(s);
 }
 int sand_width(const Sand *s) { return s->w; }
 int sand_height(const Sand *s) { return s->h; }
@@ -181,11 +218,28 @@ int sand_type_at(const Sand *s, int x, int y) { return inside(s, x, y) ? s->cell
 float sand_temp_at(const Sand *s, int x, int y) { return inside(s, x, y) ? s->temp[at(s, x, y)] : ROOM; }
 int sand_count(const Sand *s, int type) { int c = 0; for (int i = 0; i < s->n; i++) c += s->cells[i].type == type; return c; }
 int sand_awake_chunks(const Sand *s) { int c = 0; for (int i = 0; i < s->cw * s->ch; i++) c += s->awake[i]; return c; }
-SandEvents sand_take_events(Sand *s) { SandEvents e = s->ev; s->ev = (SandEvents){0, 0}; return e; }
+SandEvents sand_take_events(Sand *s) { SandEvents e = s->ev; s->ev = (SandEvents){0}; return e; }
 float sand_shake(const Sand *s) { return s->shake; }
 float sand_flash(const Sand *s) { return s->flash; }
 
+static uint32_t hash(uint32_t x) { x ^= x >> 16; x *= 0x45d9f3bu; x ^= x >> 16; x *= 0x45d9f3bu; return x ^ x >> 16; }
+static inline uint32_t rgb(int r, int g, int b) {
+    r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
+    return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | 0xff000000u;
+}
+static void makeSky(Sand *s) {                          // dusk, with stars in the upper part
+    for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++) {
+        float f = (float)y / (float)s->h; uint32_t q = hash((uint32_t)(y * 4099 + x)); int d = (int)(q & 1);
+        int star = q % 700 == 0 && (float)(q >> 12 & 255) / 255 > f * 1.3f ? 40 + (int)(q >> 20 & 63) : 0;
+        s->sky[y * s->w + x] = rgb((int)(7 + 13 * f * f) + d + star, (int)(9 + 8 * f) + d + star, (int)(20 + 20 * f) + d + star);
+    }
+}
+
 /* ---------- blasts ---------- */
+static void blastFolk(Sand *s, Boom b);
+static void eraseFolk(Sand *s, int x, int y, int r);
+static bool addFolk(Sand *s, int x, int y, int age);
+static int blockOf(int aux);
 static void queueBoom(Sand *s, int i, float r) {
     if (s->nbooms < MAX_BOOMS) s->booms[s->nbooms++] = (Boom){i % s->stride, i / s->stride, r};
 }
@@ -228,6 +282,7 @@ static void explode(Sand *s, Boom b) {
             if (d < b.r * .4f) { if (frnd(s) < .6f) spawn(s, i, M_FIRE); else put(s, i, M_EMPTY); continue; }
             if (t == M_CLONER || t == M_DRAIN) { put(s, i, M_EMPTY); continue; }
             if (t == M_STONE || t == M_BRICK) s->cells[i].type = M_GRAVEL;
+            else if (t == M_BLOCK) s->cells[i] = (Cell){(uint8_t)blockOf(s->cells[i].aux), 0, s->cells[i].tag, 0};
             else if (MAT[t].cls == STATIC) {
                 if (t == M_ICE) s->cells[i].type = M_SNOW;
                 else { put(s, i, t == M_WOOD && chance(s, 300) ? M_ASH : M_EMPTY); continue; }
@@ -236,6 +291,7 @@ static void explode(Sand *s, Boom b) {
             if (!fling(s, i, (dx + frnd(s) * .5f - .25f) * v - (float)DX[s->g], (dy + frnd(s) * .5f - .25f) * v - (float)DY[s->g])) wake(s, i);
         }
     }
+    blastFolk(s, b);
     s->shake = fmaxf(s->shake, fminf(1, b.r / 70)); if (b.r > 60) s->flash = 1; else s->flash = fmaxf(s->flash, b.r / 200);
     s->ev.boom = fmaxf(s->ev.boom, b.r);
 }
@@ -293,17 +349,19 @@ int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
     if (tool >= T_LIGHTNING) {
         if (!inside(s, x1, y1) || !levelAllows(s, x1, y1)) return 0;
         if (tool == T_LIGHTNING) lightning(s, x1, y1);
+        else if (tool == T_FOLK) return addFolk(s, x1 + 1, y1 + 1, 1 << 14);
         else if (s->nents < MAX_ENTS) s->ents[s->nents++] = (Ent){tool, tool == T_HOLE ? 420 : tool == T_VORTEX ? 480 : 240, (float)x1 + 1.5f, (float)y1 + 1.5f, 0};
         else return 0;
         if (slot >= 0) s->left[slot]--;
         return 1;
     }
-    if (tool < 0 || tool >= M_EDGE) return 0;
+    if (tool < 0 || tool == M_EDGE || tool >= M_COUNT) return 0;
     int c = MAT[tool].cls, steps = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0);
     int density = c == STATIC || tool == M_EMPTY ? 1024 : c == GASEOUS ? 220 : 330;
     if (steps > 4096) return 0;
     for (int k = 0; k <= steps; k++) {
         int cx = steps ? x0 + (x1 - x0) * k / steps : x1, cy = steps ? y0 + (y1 - y0) * k / steps : y1;
+        if (tool == M_EMPTY && s->nfolk) eraseFolk(s, cx + 1, cy + 1, r);
         for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
             int x = cx + dx, y = cy + dy;
             if (dx * dx + dy * dy > r * r + r / 2 || !inside(s, x, y)) continue;
@@ -473,7 +531,7 @@ static void phaseChange(Sand *s, int i, float T) {
     case M_STEAM: if (T < 70 && chance(s, 20)) put(s, i, M_WATER); break;
     case M_ICE: case M_SNOW: if (T > 25) put(s, i, M_WATER); break;
     case M_LAVA: if (T < 650) put(s, i, M_STONE); break;
-    case M_STONE: case M_GRAVEL: case M_BRICK: if (T > (t == M_BRICK ? 2400 : 1500)) put(s, i, M_LAVA); break;
+    case M_STONE: case M_GRAVEL: case M_BRICK: case M_BLOCK: if (T > (t == M_BRICK ? 2400 : 1500)) put(s, i, M_LAVA); break;
     case M_SAND: if (T > 500) put(s, i, M_MOLTEN_GLASS); break;
     case M_GLASS: if (T > 900) put(s, i, M_MOLTEN_GLASS); break;
     case M_MOLTEN_GLASS: if (T < 420) put(s, i, M_GLASS); break;
@@ -519,7 +577,9 @@ static void stepHeat(Sand *s) {
         if (y1 > s->h + 1) y1 = s->h + 1;
         bool active = false;
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
-            int i = y * st + x, t = s->cells[i].type; float T = s->temp2[i], rest = resting(t), d = T - rest;
+            int i = y * st + x, t = s->cells[i].type; float T = s->temp2[i], rest = resting(t);
+            if (t == M_LAVA) T = s->temp[i] + (T - s->temp[i]) * (1 / LAVA_MASS);
+            float d = T - rest;
             float e = d < 0 ? -d : d, back = e * MAT[t].relax + (MAT[t].relax > .001f ? .02f : 0);
             T = back >= e ? rest : d > 0 ? T - back : T + back;
             s->temp[i] = T;
@@ -607,6 +667,7 @@ static void stepEnts(Sand *s) {
 }
 
 static void stepLevel(Sand *s);
+static void stepTown(Sand *s);
 
 void sand_step(Sand *s) {
     s->tick++;
@@ -649,6 +710,7 @@ void sand_step(Sand *s) {
         for (int k = run; k < n && s->nbooms < MAX_BOOMS; k++) s->booms[s->nbooms++] = now[k];
     }
     if (s->ndebris) stepDebris(s);
+    if (s->nfolk || s->nlots) stepTown(s);
     if (s->boltLife) s->boltLife--;
     s->shake *= .92f; s->flash *= .88f;
     if (s->shake < .01f) s->shake = 0;
@@ -658,10 +720,14 @@ void sand_step(Sand *s) {
 
 /* ---------- saving ---------- */
 static const char MAGIC[4] = {'G', 'F', '0', '1'};
-size_t sand_save_size(const Sand *s) { return 8 + (size_t)(s->w * s->h) * 5; }
+static size_t townSize(const Sand *s);
+static void saveTown(const Sand *s, uint8_t *o);
+static bool townValid(const uint8_t *p, size_t len);
+static void loadTown(Sand *s, const uint8_t *p, size_t len, int ox, int oy);
+size_t sand_save_size(const Sand *s) { return 8 + (size_t)(s->w * s->h) * 5 + townSize(s); }
 void sand_save(const Sand *s, uint8_t *o) {
     memcpy(o, MAGIC, 4); o[4] = (uint8_t)s->w; o[5] = (uint8_t)(s->w >> 8); o[6] = (uint8_t)s->h; o[7] = (uint8_t)(s->h >> 8); o += 8;
-    size_t n = (size_t)(s->w * s->h), k = 0;        // one plane per field, which compresses far better
+    size_t n = (size_t)(s->w * s->h), k = 0; saveTown(s, o + n * 5);        // one plane per field, which compresses far better
     for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++, k++) {
         int i = at(s, x, y); int T = (int)lrintf(fmaxf(-300, fminf(8000, s->temp[i])));
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
@@ -685,29 +751,25 @@ void sand_save(const Sand *s, uint8_t *o) {
 bool sand_load(Sand *s, const uint8_t *p, size_t len) {
     if (len < 8 || memcmp(p, MAGIC, 4)) return false;
     int w = p[4] | p[5] << 8, h = p[6] | p[7] << 8; size_t n = (size_t)w * (size_t)h;
-    if (!w || !h || len != 8 + n * 5) return false;
+    if (!w || !h || len < 8 + n * 5 || !townValid(p + 8 + n * 5, len - 8 - n * 5)) return false;
     p += 8; sand_clear(s);
     int ox = (s->w - w) / 2, oy = s->h - h;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
         size_t k = (size_t)y * (size_t)w + (size_t)x;
-        if (!inside(s, x + ox, y + oy) || p[k] >= M_EDGE) continue;
+        if (!inside(s, x + ox, y + oy) || p[k] == M_EDGE || p[k] >= M_COUNT) continue;
         int i = at(s, x + ox, y + oy);
         s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0};
         s->temp[i] = (float)(int16_t)(p[3 * n + k] | p[4 * n + k] << 8);
     }
+    loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy);
     memset(s->hotNext, 1, (size_t)(s->cw * s->ch));
     return true;
 }
 
 /* ---------- drawing ---------- */
-static inline uint32_t rgb(int r, int g, int b) {
-    r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
-    return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | 0xff000000u;
-}
 static uint32_t lut[M_COUNT][32], thermalLut[256];
 static int8_t cobble[64][64];
 static bool drawReady;
-static uint32_t hash(uint32_t x) { x ^= x >> 16; x *= 0x45d9f3bu; x ^= x >> 16; x *= 0x45d9f3bu; return x ^ x >> 16; }
 static void drawInit(void) {
     if (drawReady) return;
     for (int t = 0; t < M_COUNT; t++) for (int k = 0; k < 32; k++) {
@@ -744,6 +806,10 @@ static uint32_t shade(int t, int aux, int k, int x, int y, uint32_t tick) {
         int row = y / 5;
         if (y % 5 == 0 || (x + (row & 1) * 5) % 10 == 0) return rgb(150 + (k & 7), 140 + (k & 7), 132 + (k & 7));
         v = (int)(hash((uint32_t)(row * 131 + (x + (row & 1) * 5) / 10)) & 31) - 16 + (k & 7); return rgb(m->r + v, m->g + v / 2, m->b + v / 2);
+    }
+    case M_BLOCK: {
+        const Mat *q = &MAT[blockOf(aux)]; int row = y / 3;
+        v = y % 3 == 0 || (x + (row & 1) * 3) % 6 == 0 ? -34 : (int)(hash((uint32_t)(row * 57 + (x + (row & 1) * 3) / 6)) & 15) - 8; return rgb(q->r + v, q->g + v, q->b + v);
     }
     case M_WOOD: v = (int)(hash((uint32_t)(x * 7)) & 31) - 16 + ((y + (int)(hash((uint32_t)x) & 31)) % 23 == 0 ? -26 : 0) + (k & 7); return rgb(m->r + v, m->g + v, m->b + v);
     case M_METAL: v = ((x + y) & 7) == 0 ? 26 : (k & 7) - 4; if (x % 12 == 2 && y % 12 == 2) v = -40; break;
@@ -787,17 +853,18 @@ static void outline(Sand *s, uint32_t *px, Rect r, uint32_t col, int phase) {
     for (int y = r.y0; y <= r.y1; y++) if (((y + phase) >> 2) & 1) { px[y * s->w + r.x0] = col; px[y * s->w + r.x1] = col; }
 }
 static bool levelRects(const Sand *s, Rect *paint, Rect *goal);
+#include "town.inc"
 
 void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
     drawInit();
     int w = s->w, h = s->h; memset(s->glowA, 0, (size_t)(s->gw * s->gh * 3) * 4);
     for (int y = 0; y < h; y++) {
-        const Cell *c = &s->cells[at(s, 0, y)]; const float *T = &s->temp[at(s, 0, y)]; uint32_t *o = px + y * w;
+        const Cell *c = &s->cells[at(s, 0, y)]; const float *T = &s->temp[at(s, 0, y)]; uint32_t *o = px + y * w; const uint32_t *sky = s->sky + y * w; const uint8_t *plan = s->nlots ? s->plan + at(s, 0, y) : NULL;
         if (thermal) { for (int x = 0; x < w; x++) { uint32_t v = thermalLut[thermalIndex(T[x])]; o[x] = c[x].type ? v : (v >> 1 & 0x7f7f7f) | 0xff000000u; } continue; }
         float *gl = &s->glowA[y / 4 * s->gw * 3];
         for (int x = 0; x < w; x++) {
             int t = c[x].type;
-            if (!t) { o[x] = lut[0][0]; continue; }
+            if (!t) { o[x] = plan && plan[x] ? planColor(s, at(s, x, y), x + 1, y + 1, 0, sky[x]) : sky[x]; continue; }
             uint32_t v = shade(t, c[x].aux, c[x].tag & 31, x, y, s->tick);
             float *q = gl + x / 4 * 3;
             if (t == M_FIRE || t == M_LAVA || t == M_MOLTEN_GLASS || t == M_MOLTEN_METAL) { q[0] += (float)(v & 255) * .045f; q[1] += (float)(v >> 8 & 255) * .03f; q[2] += (float)(v >> 16 & 255) * .02f; }
@@ -806,9 +873,11 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
                 v = rgb((int)(v & 255) + e, (int)(v >> 8 & 255) + e * 2 / 5, (int)(v >> 16 & 255) + e / 10); q[0] += (float)e * .035f; q[1] += (float)e * .012f;
             } else if (c[x].aux && (MAT[t].flags & CONDUCTS)) { v = rgb(170, 215, 255); q[0] += 3; q[1] += 6; q[2] += 11; }
             else if (t == M_ACID) q[1] += 1.5f;
+            if (plan && plan[x]) { v = planColor(s, at(s, x, y), x + 1, y + 1, t, v); if ((plan[x] & 7) == P_GLASS && (v & 255) == 255) { q[0] += 1.1f; q[1] += .7f; q[2] += .2f; } }
             o[x] = v;
         }
     }
+    if (s->nfolk || s->nlots) drawTown(s, px, thermal);
     for (int k = 0; k < s->ndebris; k++) {
         const Debris *p = &s->debris[k]; int x = (int)p->x - 1, y = (int)p->y - 1; if (!inside(s, x, y)) continue;
         if (thermal) { px[y * w + x] = thermalLut[thermalIndex(p->temp)]; continue; }
@@ -866,6 +935,10 @@ void sand_swatch(int tool, uint32_t *px, int n) {
             float dx = (float)x + .5f - (float)n / 2, dy = (float)y + .5f - (float)n / 2, d = sqrtf(dx * dx + dy * dy) / (float)n;
             float w = sinf(atan2f(dy, dx) * 2 + d * 16);
             v = d < .46f && w > .1f ? rgb(150, 245, 235) : rgb(14, 44, 54);
+        } else if (tool == T_FOLK) {        // a builder in a hard hat, holding up a brick
+            static const char *ART[16] = {"................", "...bbbbbbbb.....", "...bbwbbbbb.....", "...bbbbbbbb.....", "...s.yyyy.s.....", "...syyyyyys.....", "...syyyyyyyy....", "...c.ssss.c.....", "...c.skks.c.....", "...ccssssccc....", "....cccccc......", ".....cccc.......", ".....cccc.......", ".....pppp.......", ".....p..p.......", "....pp..pp......"};
+            char c = ART[y * 16 / n][x * 16 / n];
+            v = c == 'b' ? rgb(206, 74, 56) : c == 'w' ? rgb(232, 120, 96) : c == 'y' ? rgb(255, 206, 40) : c == 's' ? rgb(255, 214, 176) : c == 'k' ? rgb(40, 36, 48) : c == 'c' ? rgb(70, 150, 255) : c == 'p' ? rgb(50, 58, 104) : rgb(44, 78 + y * 40 / n, 84 + y * 20 / n);
         } else if (tool == T_LIGHTNING) {
             float fy = (float)y / (float)n, cx = fy < .5f ? .66f - fy * .6f : .72f - (fy - .5f) * .8f, d = fabsf((float)x / (float)n - cx);
             v = d < .07f ? rgb(255, 255, 255) : d < .16f ? rgb(110, 170, 255) : rgb(20, 24, 52);
@@ -874,7 +947,7 @@ void sand_swatch(int tool, uint32_t *px, int n) {
     }
 }
 const char *sand_name(int tool) {
-    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; }
+    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; }
     return tool >= 0 && tool < M_COUNT ? MAT[tool].name : "";
 }
 

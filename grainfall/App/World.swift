@@ -24,11 +24,13 @@ final class World {
         }
     }
 
-    func image() -> UIImage? {
+    /// `bottom` keeps only that many rows from the ground up, where things usually are.
+    func image(bottom: Int? = nil) -> UIImage? {
         var pixels = [UInt32](repeating: 0, count: width * height)
         var glow = [UInt32](repeating: 0, count: Int(sand_glow_width(sim) * sand_glow_height(sim)))
         sand_render(sim, &pixels, &glow, false)
-        return World.image(pixels, width, height)
+        let rows = min(height, bottom ?? height)
+        return World.image(Array(pixels.suffix(rows * width)), width, rows)
     }
 
     static func swatch(_ tool: Int, size: Int = 16) -> UIImage? {

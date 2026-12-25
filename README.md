@@ -88,8 +88,9 @@ Touch buttons appear on touch screens when the game is opened on its own; inside
 `grainfall/` is a separate iPhone and iPad app: a falling-sand sandbox with no ads, no purchases and no network access. It is not part of the web arcade.
 
 - Sandbox mode has 29 materials that react with each other, plus lightning, a bomb, a nuke, a black hole and a vortex. Draw with several fingers, tilt the phone to turn gravity, and switch on thermal vision to see the heat. Scenes can be saved, shared as `.grain` files and imported. The app reopens on whatever you left behind.
+- Drop in some people and give them something to build with. They gather any loose or solid material (sand, brick, wood, snow, your scenery), build houses, have children, and turn the town into a skyline of towers for as long as the supplies last. Buildings are ordinary cells, so they burn, melt and blow up like everything else, and people repair them.
 - Campaign mode has 12 puzzles with limited supplies. Your sandbox is left alone while you play them.
 
-The simulation is plain C (`Engine/`), drawing is Metal, and the interface is UIKit. Only 16x16 chunks where something is happening get simulated, so a settled scene costs almost nothing. `make -j4 -C grainfall/Tests test` runs the engine tests on any computer, including a scripted solution for every level, and `make -C grainfall/Tests bench` prints timings.
+The simulation is plain C (`Engine/`), drawing is Metal, and the interface is UIKit. Only 16x16 chunks where something is happening get simulated, so a settled scene costs almost nothing. `make -j4 -C grainfall/Tests test` runs the engine tests on any computer, including a scripted solution for every level and a town grown from each of ten materials, and `make -C grainfall/Tests bench` prints timings.
 
 The Grainfall workflow tests the engine, takes simulator screenshots and builds an unsigned IPA. Pushes to `main` publish it as a release. `codemagic.yaml` does the same build on Codemagic, started by hand from its dashboard. To build it yourself on a Mac: `cd grainfall && xcodegen generate && open Grainfall.xcodeproj`, then pick your signing team.

@@ -3,11 +3,8 @@ import MetalKit
 import UniformTypeIdentifiers
 
 final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPickerDelegate {
-    private static let brushes = [0, 1, 3, 6, 11]
-
     private let canvas = TouchCanvas()
-    private let palette = Palette(), bar = UIStackView()
-    private let goalLabel = UILabel(), goalBar = UIProgressView(progressViewStyle: .bar)
+    private let palette = Palette(), pill = StatusPill()
     private var renderer: Renderer?
     private let feedback = Feedback()
     private let motion = CMMotionManager()
@@ -17,41 +14,35 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var level: Int?
     private var undo: [Data] = [], pendingImport: URL?
     private var strokes: [ObjectIdentifier: CGPoint] = [:]
-    private var paused = false, thermal = false, brush = 2, gravity: Int32 = 0, won = false, holdTicks = 0
+    private var paused = false, thermal = false, gravity: Int32 = 0, won = false, holdTicks = 0
     private var tilt = UserDefaults.standard.object(forKey: "tilt") as? Bool ?? true
     private var clock = 0.0, owed = 0.0
 
-    private lazy var menuButton = iconButton("line.3.horizontal", "Menu")
-    private lazy var campaignButton = iconButton("flag.checkered", "Campaign", fallback: "flag.fill") { $0.showLevels() }
-    private lazy var undoButton = iconButton("arrow.uturn.backward", "Undo") { $0.undoStroke() }
-    private lazy var pauseButton = iconButton("pause.fill", "Pause") { $0.paused.toggle(); $0.refreshBar() }
-    private lazy var stepButton = iconButton("forward.frame.fill", "Step one frame") { if let w = $0.world { sand_step(w.sim) } }
-    private lazy var thermalButton = iconButton("thermometer", "Thermal vision") { $0.thermal.toggle(); $0.refreshBar() }
-    private lazy var tiltButton = iconButton("iphone.gen3.radiowaves.left.and.right", "Tilt gravity", fallback: "rotate.right") { $0.toggleTilt() }
-    private lazy var brushButton = iconButton("circle.fill", "Brush size")
-    private lazy var clearButton = iconButton("trash", "Clear") { $0.clear() }
-    private lazy var restartButton = iconButton("arrow.counterclockwise", "Restart level") { if let l = $0.level { $0.play(l) } }
-    private lazy var hintButton = iconButton("lightbulb", "Hint") { $0.showHint() }
+    private lazy var menuButton = RoundButton("line.3.horizontal", "Menu") { [unowned self] in showMenu() }
+    private lazy var undoButton = RoundButton("arrow.uturn.backward", "Undo") { [unowned self] in undoStroke() }
+    private lazy var restartButton = RoundButton("arrow.counterclockwise", "Restart level") { [unowned self] in if let level { play(level) } }
+    private lazy var hintButton = RoundButton("lightbulb.fill", "Hint") { [unowned self] in showHint() }
+    private lazy var pauseButton = RoundButton("pause.fill", "Pause") { [unowned self] in paused.toggle(); refreshBar() }
+    private lazy var stepButton = RoundButton("forward.frame.fill", "Step one frame") { [unowned self] in if let world { sand_step(world.sim) } }
+    private lazy var thermalButton = RoundButton("thermometer", "Thermal vision") { [unowned self] in thermal.toggle(); refreshBar() }
+    private lazy var tiltButton = RoundButton("iphone.gen3.radiowaves.left.and.right", "Tilt gravity", fallback: "rotate.right") { [unowned self] in toggleTilt() }
+    private lazy var clearButton = RoundButton("trash.fill", "Clear") { [unowned self] in clear() }
+    private var barLeft: [RoundButton] = [], barRight: [RoundButton] = [], statusTicks = 0
 
     // MARK: setup
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.075, green: 0.075, blue: 0.105, alpha: 1)
+        view.backgroundColor = Theme.back
         renderer = Renderer(view: canvas)
         canvas.delegate = self
         canvas.preferredFramesPerSecond = 60
         canvas.isMultipleTouchEnabled = true
         canvas.onBegan = { [unowned self] in began($0) }
         canvas.onEnded = { [unowned self] in ended($0) }
-        goalLabel.font = .systemFont(ofSize: 14, weight: .semibold); goalLabel.textAlignment = .center; goalLabel.textColor = .white
-        goalLabel.adjustsFontSizeToFitWidth = true; goalLabel.minimumScaleFactor = 0.6
-        goalBar.progressTintColor = .systemGreen; goalBar.trackTintColor = UIColor(white: 1, alpha: 0.12)
-        bar.distribution = .fillEqually
-        for v in [canvas, palette, bar, goalLabel, goalBar] as [UIView] { view.addSubview(v) }
-        menuButton.showsMenuAsPrimaryAction = true
-        brushButton.showsMenuAsPrimaryAction = true
-        palette.show(Palette.sandbox, eraser: true)
+        canvas.layer.cornerRadius = 14; canvas.layer.cornerCurve = .continuous; canvas.clipsToBounds = true
+        for v in [canvas, palette, pill] as [UIView] { view.addSubview(v) }
+        palette.show(nil)
         refreshBar()
         motion.deviceMotionUpdateInterval = 1.0 / 20
         if tilt { motion.startDeviceMotionUpdates() }
@@ -60,15 +51,14 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaInsets, w = view.bounds.width, h = view.bounds.height
-        let paletteTop = h - max(safe.bottom, 8) - Palette.cell.height * 2 - 8
-        bar.frame = CGRect(x: 6, y: safe.top, width: w - 12, height: 44)
+        let paletteTop = h - max(safe.bottom - 8, 4) - Palette.height, top = safe.top + 6, size: CGFloat = 40, side: CGFloat = 12
         palette.frame = CGRect(x: 0, y: paletteTop, width: w, height: h - paletteTop)
-        let goals: CGFloat = level == nil ? 0 : 34
-        goalLabel.frame = CGRect(x: 12, y: bar.frame.maxY, width: w - 24, height: 24)
-        goalBar.frame = CGRect(x: 24, y: bar.frame.maxY + 27, width: w - 48, height: 4)
-        goalLabel.isHidden = level == nil; goalBar.isHidden = level == nil
-        let top = bar.frame.maxY + goals
-        canvas.frame = CGRect(x: 0, y: top, width: w, height: paletteTop - top)
+        var left = side, right = w - side
+        for b in barLeft { b.frame = CGRect(x: left, y: top, width: size, height: size); left += size + 8 }
+        for b in barRight.reversed() { right -= size; b.frame = CGRect(x: right, y: top, width: size, height: size); right -= 8 }
+        let room = right - left, wide = min(room, 420)
+        pill.frame = CGRect(x: left + (room - wide) / 2, y: top, width: wide, height: size)
+        canvas.frame = CGRect(x: 0, y: top + size + 8, width: w, height: paletteTop - top - size - 16)
         if sandbox == nil, canvas.bounds.width > 0, canvas.bounds.height > 0 { openSandbox() }
     }
 
@@ -99,7 +89,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         // Fixed 60 steps a second, with a little slack so display jitter does not cause a double step.
         while owed > 0.8 / 60 { owed -= 1.0 / 60; paint(world); if !paused { sand_step(world.sim) } }
         feedback.handle(sand_take_events(world.sim))
-        if level != nil { updateGoal(world) }
+        updateStatus(world)
         renderer?.draw(world, in: canvas, thermal: thermal)
     }
 
@@ -132,7 +122,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private func ended(_ touch: UITouch) {
         guard let last = strokes.removeValue(forKey: ObjectIdentifier(touch)), touch.phase == .ended, let world, palette.tool < T_LIGHTNING else { return }
         let a = cell(at: last, world), b = cell(at: touch.location(in: canvas), world)
-        sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(Self.brushes[brush]), Int32(palette.tool))
+        sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool))
     }
     private func paint(_ world: World) {
         holdTicks += 1
@@ -140,8 +130,9 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
             guard let touch = canvas.live[id] else { continue }
             let p = touch.location(in: canvas), a = cell(at: last, world), b = cell(at: p, world)
             strokes[id] = p
-            if palette.tool < T_LIGHTNING { sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(Self.brushes[brush]), Int32(palette.tool)) }
+            if palette.tool < T_LIGHTNING { sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool)) }
             else if palette.tool == T_LIGHTNING, level == nil, holdTicks % 9 == 0 { sand_paint(world.sim, b.x, b.y, b.x, b.y, 0, Int32(T_LIGHTNING)) }
+            else if palette.tool == T_FOLK, holdTicks % 12 == 0 { sand_paint(world.sim, b.x, b.y, b.x, b.y, 0, Int32(T_FOLK)) }
         }
     }
     private func undoStroke() { if let data = undo.popLast() { sandbox?.restore(data) }; undoButton.isEnabled = !undo.isEmpty }
@@ -149,30 +140,47 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
 
     // MARK: top bar and menu
 
-    private func iconButton(_ symbol: String, _ label: String, fallback: String? = nil, _ action: ((GameViewController) -> Void)? = nil) -> UIButton {
-        let b = UIButton(type: .system)
-        b.setImage(UIImage(systemName: symbol) ?? fallback.flatMap { UIImage(systemName: $0) }, for: .normal)
-        b.tintColor = UIColor(white: 0.86, alpha: 1); b.accessibilityLabel = label
-        if let action { b.addAction(UIAction { [weak self] _ in if let self { action(self) } }, for: .touchUpInside) }
-        return b
-    }
     private func refreshBar() {
-        let wanted = level == nil ? [menuButton, campaignButton, undoButton, clearButton, brushButton, pauseButton] + (paused ? [stepButton] : []) + [thermalButton, tiltButton]
-                                  : [menuButton, restartButton, hintButton, brushButton, pauseButton, thermalButton]
-        if bar.arrangedSubviews != wanted { bar.arrangedSubviews.forEach { $0.removeFromSuperview() }; wanted.forEach(bar.addArrangedSubview) }
-        let on = UIColor.systemYellow, off = UIColor(white: 0.86, alpha: 1)
-        pauseButton.setImage(UIImage(systemName: paused ? "play.fill" : "pause.fill"), for: .normal); pauseButton.tintColor = paused ? on : off
-        thermalButton.tintColor = thermal ? on : off; tiltButton.tintColor = tilt ? on : off
-        undoButton.isEnabled = !undo.isEmpty
-        brushButton.setImage(UIImage(systemName: "circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: CGFloat(5 + brush * 4))), for: .normal)
-        brushButton.menu = UIMenu(title: "Brush size", children: ["Dot", "Small", "Medium", "Large", "Huge"].enumerated().map { i, name in
-            UIAction(title: name, state: i == brush ? .on : .off) { [weak self] _ in self?.brush = i; self?.refreshBar() }
-        })
-        func item(_ title: String, _ icon: String, _ f: @escaping (GameViewController) -> Void) -> UIAction { UIAction(title: title, image: UIImage(systemName: icon)) { [weak self] _ in if let self { f(self) } } }
-        let sound = item(Feedback.muted ? "Turn sound on" : "Turn sound off", Feedback.muted ? "speaker.wave.2" : "speaker.slash") { Feedback.muted.toggle(); $0.refreshBar() }
-        menuButton.menu = UIMenu(children: level == nil
-            ? [item("Campaign", "flag.checkered") { $0.showLevels() }, item("Save scene", "square.and.arrow.down") { $0.saveScene() }, item("My scenes", "square.stack") { $0.showScenes() }, sound]
-            : [item("Back to sandbox", "xmark") { $0.leaveLevel() }, item("All levels", "flag.checkered") { $0.showLevels() }, sound])
+        let left = level == nil ? [menuButton, undoButton] : [menuButton, restartButton]
+        let right = (level == nil ? [] : [hintButton]) + (paused ? [stepButton] : []) + [pauseButton]
+        if left != barLeft || right != barRight {
+            (barLeft + barRight).forEach { $0.removeFromSuperview() }; (left + right).forEach(view.addSubview)
+            barLeft = left; barRight = right; view.setNeedsLayout()
+        }
+        let wanted = level == nil ? [tiltButton, thermalButton, clearButton] : [thermalButton]
+        if palette.switches != wanted { palette.switches = wanted }
+        pauseButton.setIcon(paused ? "play.fill" : "pause.fill"); pauseButton.isOn = paused; pauseButton.accessibilityLabel = paused ? "Play" : "Pause"
+        thermalButton.isOn = thermal; tiltButton.isOn = tilt; undoButton.isEnabled = !undo.isEmpty
+        statusTicks = 0
+    }
+    private func showMenu() {
+        let solved = Progress.beaten.count, total = Int(sand_level_count())
+        let tiles = [
+            CardView.Tile(title: "Sandbox", detail: "Do what you want", image: sandbox?.image(bottom: 150), chosen: level == nil) { [weak self] in if self?.level != nil { self?.leaveLevel() } },
+            CardView.Tile(title: "Campaign", detail: "\(solved) of \(total) solved", image: LevelList.picture(level ?? 3), chosen: level != nil) { [weak self] in self?.showLevels() },
+        ]
+        let scenes = [CardView.Row(title: "Save scene", icon: "square.and.arrow.down.fill") { [weak self] in self?.saveScene() },
+                      CardView.Row(title: "My scenes", icon: "square.stack.fill") { [weak self] in self?.showScenes() }]
+        let sound = CardView.Row(title: Feedback.muted ? "Sound is off" : "Sound is on", icon: Feedback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { Feedback.muted.toggle() }
+        CardView(title: "Grainfall", tiles: tiles, rows: (level == nil ? scenes : []) + [sound]).show(in: view)
+    }
+    /// The pill at the top, refreshed a few times a second.
+    private func updateStatus(_ world: World) {
+        if level != nil { updateGoal(world); return }
+        statusTicks -= 1
+        guard statusTicks < 0 else { return }
+        statusTicks = 15
+        let t = sand_town(world.sim)
+        guard t.people > 0 else { pill.show("hourglass", Theme.accent, "Sandbox", "Add people, then feed them bricks"); return }
+        let people = t.people == 1 ? "1 person" : "\(t.people) people"
+        let homes = [t.houses > 0 ? "\(t.houses) house\(t.houses == 1 ? "" : "s")" : nil, t.towers > 0 ? "\(t.towers) tower\(t.towers == 1 ? "" : "s"), tallest \(t.tallest)" : nil].compactMap { $0 }.joined(separator: ", ")
+        switch Int(t.status) {
+        case TOWN_HUNGRY: pill.show("cube.fill", Theme.warn, people, "Out of materials, pour some more")
+        case TOWN_NO_ROOM: pill.show("exclamationmark.triangle.fill", Theme.warn, people, "Nowhere flat enough to build")
+        case TOWN_FINISHED: pill.show("star.fill", Theme.accent, people, "City complete, \(homes)")
+        case TOWN_BUILDING: pill.show("hammer.fill", Theme.accent, people, homes.isEmpty ? "Building their first house" : homes)
+        default: pill.show("person.2.fill", Theme.good, people, homes.isEmpty ? "Settling in" : homes)
+        }
     }
     private func toggleTilt() {
         tilt.toggle(); UserDefaults.standard.set(tilt, forKey: "tilt")
@@ -230,26 +238,22 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         sand_level_start(w.sim, Int32(index)); strokes.removeAll()
         let entering = level != index
         puzzle = w; level = index; won = false; paused = false
-        if entering { palette.show([info.tools.0, info.tools.1, info.tools.2].map(Int.init).filter { $0 != 0 }, eraser: false) }
-        goalLabel.text = String(cString: info.goal)
+        if entering { palette.show([info.tools.0, info.tools.1, info.tools.2].map(Int.init).filter { $0 != 0 }) }
         refreshBar(); view.setNeedsLayout()
     }
     private func leaveLevel() {
-        level = nil; puzzle = nil; strokes.removeAll(); paused = false; goalLabel.text = nil
-        palette.show(Palette.sandbox, eraser: true); refreshBar(); view.setNeedsLayout()
+        level = nil; puzzle = nil; strokes.removeAll(); paused = false
+        palette.show(nil); refreshBar(); view.setNeedsLayout()
     }
-    private func showHint() { if let l = level, let info = sand_level_info(Int32(l))?.pointee { alert(String(cString: info.title), String(cString: info.hint)) } }
+    private func showHint() { if let l = level, let info = sand_level_info(Int32(l))?.pointee { CardView(title: String(cString: info.title), message: String(cString: info.hint), rows: [CardView.Row(title: "Got it", icon: "checkmark", style: .main) {}]).show(in: view) } }
     private func updateGoal(_ world: World) {
-        goalBar.progress = sand_level_progress(world.sim)
+        if let level, let info = sand_level_info(Int32(level))?.pointee { pill.show("flag.fill", Theme.good, "\(level + 1). \(String(cString: info.title))", String(cString: info.goal), progress: CGFloat(sand_level_progress(world.sim))) }
         for slot in 0 ..< Int(LEVEL_TOOLS) { palette.setRemaining(slot, Int(sand_level_left(world.sim, Int32(slot)))) }
         guard !won, let level, sand_level_won(world.sim), presentedViewController == nil else { return }
         won = true; Progress.beaten.insert(level); feedback.won()
         let last = level + 1 >= Int(sand_level_count())
-        let a = UIAlertController(title: last ? "That's the whole campaign" : "Solved", message: nil, preferredStyle: .alert)
-        if !last { let next = UIAlertAction(title: "Next level", style: .default) { [weak self] _ in self?.play(level + 1) }; a.addAction(next); a.preferredAction = next }
-        a.addAction(UIAlertAction(title: "Keep watching", style: .cancel))
-        a.addAction(UIAlertAction(title: "Back to sandbox", style: .default) { [weak self] _ in self?.leaveLevel() })
-        present(a, animated: true)
+        let next = last ? [] : [CardView.Row(title: "Next level", icon: "arrow.right", style: .main) { [weak self] in self?.play(level + 1) }]
+        CardView(title: last ? "That's the whole campaign" : "Solved!", rows: next + [CardView.Row(title: "Keep watching", icon: "eye.fill") {}, CardView.Row(title: "Back to sandbox", icon: "house.fill") { [weak self] in self?.leaveLevel() }]).show(in: view)
     }
 
     // MARK: demo scenes for the screenshots CI takes
@@ -259,6 +263,15 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         let W = Int32(w.width), H = Int32(w.height), s = w.sim
         func fill(_ x0: Int32, _ y0: Int32, _ x1: Int32, _ y1: Int32, _ t: Int) { for _ in 0 ..< 14 { for y in y0 ... y1 { sand_paint(s, x0, y, x1, y, 0, Int32(t)) } } }
         if name.hasPrefix("level"), let n = Int(name.dropFirst(5)) { play(n - 1); return }
+        if name == "town" || name == "menu" {
+            for k in 0 ..< 8 { sand_paint(s, W / 2 - 40 + Int32(k) * 10, H - 12, W / 2 - 40 + Int32(k) * 10, H - 12, 0, Int32(T_FOLK)) }
+            for t in 0 ..< 16000 {
+                if t % 120 == 0 { let x = Int32.random(in: 15 ... W - 15), m = [M_BRICK, M_SAND, M_STONE, M_GLASS][t / 120 % 4]; for _ in 0 ..< 6 { sand_paint(s, x - 8, H - 60, x + 8, H - 60, 5, Int32(m)) } }
+                sand_step(s)
+            }
+            if name == "menu" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.showMenu() } }
+            return
+        }
         for k in 0 ..< H / 3 { fill(W / 2 - k * 3 / 4, H * 2 / 3 + k, W / 2 + k * 3 / 4, H * 2 / 3 + k, M_STONE) }
         fill(0, H - H / 8, W - 1, H - 1, M_WATER)
         fill(4, H / 3, W / 3, H / 3 + 8, M_BRICK); fill(8, H / 3 - 30, W / 3 - 4, H / 3 - 1, M_SAND)

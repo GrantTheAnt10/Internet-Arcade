@@ -3,9 +3,14 @@ import UIKit
 /// One material or tool: a picture of it, its name, and in the campaign how much is left.
 final class ToolButton: UIControl {
     let tool: Int
-    private let picture = UIImageView(), title = UILabel()
+    private let picture = UIImageView(), title = Theme.label(11, .semibold, Theme.soft)
     var remaining: Int? { didSet { if remaining != oldValue { title.text = remaining.map(String.init) ?? ToolButton.name(tool) } } }
-    override var isSelected: Bool { didSet { picture.layer.borderColor = (isSelected ? UIColor.white : UIColor(white: 1, alpha: 0.14)).cgColor; picture.layer.borderWidth = isSelected ? 3 : 1; title.textColor = isSelected ? .white : UIColor(white: 0.66, alpha: 1) } }
+    override var isSelected: Bool { didSet {
+        picture.layer.borderColor = (isSelected ? Theme.accent : Theme.color(0xFFFFFF, 0.16)).cgColor; picture.layer.borderWidth = isSelected ? 3 : 1
+        title.textColor = isSelected ? Theme.accent : Theme.soft
+        accessibilityTraits = isSelected ? [.button, .selected] : .button
+        if isSelected != oldValue { UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.5, initialSpringVelocity: 0, options: [.allowUserInteraction], animations: { self.picture.transform = self.isSelected ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity }, completion: nil) }
+    } }
 
     static func name(_ tool: Int) -> String { String(cString: sand_name(Int32(tool))) }
 
@@ -13,11 +18,11 @@ final class ToolButton: UIControl {
         self.tool = tool
         super.init(frame: .zero)
         if tool == M_EMPTY {
-            picture.image = UIImage(systemName: "eraser.fill") ?? UIImage(systemName: "xmark"); picture.tintColor = UIColor(red: 1, green: 0.55, blue: 0.6, alpha: 1)
-            picture.contentMode = .center; picture.backgroundColor = UIColor(white: 0.13, alpha: 1)
+            picture.image = Theme.icon("eraser.fill", 22, fallback: "xmark"); picture.tintColor = Theme.color(0xFF8FA0)
+            picture.contentMode = .center; picture.backgroundColor = Theme.raised
         } else { picture.image = World.swatch(tool); picture.layer.magnificationFilter = .nearest }
-        picture.layer.cornerRadius = 9; picture.layer.cornerCurve = .continuous; picture.clipsToBounds = true
-        title.font = .systemFont(ofSize: 10, weight: .semibold); title.textAlignment = .center; title.adjustsFontSizeToFitWidth = true; title.minimumScaleFactor = 0.7
+        picture.layer.cornerRadius = 15; picture.layer.cornerCurve = .continuous; picture.clipsToBounds = true
+        title.textAlignment = .center; title.adjustsFontSizeToFitWidth = true; title.minimumScaleFactor = 0.7
         title.text = ToolButton.name(tool)
         addSubview(picture); addSubview(title)
         isAccessibilityElement = true; accessibilityLabel = title.text; accessibilityTraits = .button
@@ -26,9 +31,9 @@ final class ToolButton: UIControl {
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let s = min(bounds.width - 8, bounds.height - 16)
-        picture.frame = CGRect(x: (bounds.width - s) / 2, y: 1, width: s, height: s)
-        title.frame = CGRect(x: 1, y: s + 2, width: bounds.width - 2, height: 13)
+        let s = min(bounds.width - 12, bounds.height - 24)
+        picture.bounds = CGRect(x: 0, y: 0, width: s, height: s); picture.center = CGPoint(x: bounds.midX, y: 4 + s / 2)
+        title.frame = CGRect(x: 1, y: s + 9, width: bounds.width - 2, height: 14)
     }
 }
 
@@ -37,52 +42,103 @@ private final class ToolScroll: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
 
-/// Two scrolling rows of tools, with the eraser always in reach on the left.
-final class Palette: UIView {
-    static let sandbox: [Int] = [
-        M_SAND, M_WATER, M_STONE, M_BRICK, M_WOOD, M_METAL, M_GLASS, M_FIRE, M_LAVA, T_LIGHTNING, M_ICE, M_CRYO, M_SNOW, M_STEAM,
-        M_OIL, M_GAS, M_COAL, M_PLANT, M_ACID, M_SALT, M_GUNPOWDER, M_FUSE, M_TNT, M_NITRO, T_BOMB, T_NUKE, T_HOLE, T_VORTEX,
-        M_CLONER, M_DRAIN, M_GRAVEL, M_MOLTEN_METAL, M_ASH, M_BRINE,
+/// The panel under the world: brush size and switches, groups of tools, and the tools themselves in one long strip.
+final class Palette: UIView, UIScrollViewDelegate {
+    struct Group { let name: String, icon: String, tint: UInt32, tools: [Int] }
+    static let groups = [
+        Group(name: "Build", icon: "house.fill", tint: 0xFFC24B, tools: [T_FOLK, M_SAND, M_BRICK, M_STONE, M_WOOD, M_METAL, M_GLASS, M_GRAVEL]),
+        Group(name: "Liquid", icon: "drop.fill", tint: 0x5AB4FF, tools: [M_WATER, M_LAVA, M_OIL, M_ACID, M_BRINE, M_MOLTEN_METAL, M_CRYO]),
+        Group(name: "Nature", icon: "leaf.fill", tint: 0x6BDD84, tools: [M_FIRE, M_PLANT, M_ICE, M_SNOW, M_COAL, M_SALT, M_ASH, M_STEAM, M_GAS]),
+        Group(name: "Boom", icon: "flame.fill", tint: 0xFF7A59, tools: [T_BOMB, T_NUKE, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO]),
+        Group(name: "Magic", icon: "sparkles", tint: 0xC08CFF, tools: [T_HOLE, T_VORTEX, T_LIGHTNING, M_CLONER, M_DRAIN]),
     ]
-    static let cell = CGSize(width: 56, height: 62)
-    var onPick: ((Int) -> Void)?
+    static let height: CGFloat = 186
+    private static let cell = CGSize(width: 70, height: 86)
+
     private(set) var tool = M_SAND
+    let brush = BrushSlider()
+    var switches: [RoundButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; switches.forEach(addSubview); setNeedsLayout() } }
     private let scroll = ToolScroll()
-    private var eraser: ToolButton?, buttons: [ToolButton] = []
+    private var eraser: ToolButton?, buttons: [ToolButton] = [], tabs: [UIButton] = [], starts: [CGFloat] = [], current = -1
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.075, green: 0.075, blue: 0.105, alpha: 1)
-        scroll.showsHorizontalScrollIndicator = false; scroll.alwaysBounceHorizontal = true; scroll.delaysContentTouches = false
-        addSubview(scroll)
+        backgroundColor = Theme.panel; layer.cornerRadius = 26; layer.cornerCurve = .continuous; layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer.borderWidth = 1; layer.borderColor = Theme.line.cgColor
+        scroll.showsHorizontalScrollIndicator = false; scroll.alwaysBounceHorizontal = true; scroll.delaysContentTouches = false; scroll.delegate = self
+        addSubview(scroll); addSubview(brush)
+        tabs = Palette.groups.enumerated().map { i, g in
+            let b = UIButton(type: .custom)
+            b.setImage(Theme.icon(g.icon, 11), for: .normal); b.setTitle(" " + g.name, for: .normal); b.titleLabel?.font = Theme.font(12, .bold)
+            b.layer.cornerRadius = 15; b.layer.cornerCurve = .continuous
+            b.addAction(UIAction { [weak self] _ in self?.jump(to: i) }, for: .touchUpInside)
+            addSubview(b); return b
+        }
+        mark(0)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ tools: [Int], eraser withEraser: Bool) {
+    /// nil shows everything, in groups, with the eraser. A list shows just those tools.
+    func show(_ tools: [Int]?) {
         buttons.forEach { $0.removeFromSuperview() }; eraser?.removeFromSuperview(); eraser = nil
-        buttons = tools.map(make); buttons.forEach(scroll.addSubview)
-        if withEraser { let e = make(M_EMPTY); addSubview(e); eraser = e }
+        buttons = (tools ?? Palette.groups.flatMap { $0.tools }).map(make); buttons.forEach(scroll.addSubview)
+        if tools == nil { let e = make(M_EMPTY); addSubview(e); eraser = e }
+        tabs.forEach { $0.isHidden = tools != nil }
         scroll.contentOffset = .zero
-        setNeedsLayout(); select(tools.first ?? M_SAND)
+        setNeedsLayout(); select(tools?.first ?? M_SAND)
     }
     private func make(_ tool: Int) -> ToolButton {
         let b = ToolButton(tool: tool)
         b.addAction(UIAction { [weak self] _ in self?.select(tool); UISelectionFeedbackGenerator().selectionChanged() }, for: .touchUpInside)
         return b
     }
-    func select(_ t: Int) { tool = t; (buttons + [eraser].compactMap { $0 }).forEach { $0.isSelected = $0.tool == t }; onPick?(t) }
+    func select(_ t: Int) { tool = t; (buttons + [eraser].compactMap { $0 }).forEach { $0.isSelected = $0.tool == t }; brush.alpha = t >= T_LIGHTNING ? 0.35 : 1 }
     func setRemaining(_ slot: Int, _ n: Int) { if slot < buttons.count { buttons[slot].remaining = n } }
+
+    private func jump(to i: Int) {
+        guard i < starts.count else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        scroll.setContentOffset(CGPoint(x: min(starts[i], max(0, scroll.contentSize.width - scroll.bounds.width)), y: 0), animated: true); mark(i)
+    }
+    private func mark(_ i: Int) {
+        guard i != current else { return }
+        current = i
+        for (k, b) in tabs.enumerated() {
+            let tint = Theme.color(Palette.groups[k].tint)
+            b.backgroundColor = k == i ? Theme.color(Palette.groups[k].tint, 0.2) : .clear
+            b.tintColor = k == i ? tint : Theme.soft; b.setTitleColor(k == i ? tint : Theme.soft, for: .normal)
+            b.accessibilityTraits = k == i ? [.button, .selected] : .button
+        }
+    }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isDragging || scrollView.isDecelerating, !starts.isEmpty else { return }       // a tap on a tab has already marked it
+        let end = scrollView.contentOffset.x >= scrollView.contentSize.width - scrollView.bounds.width - 2
+        mark(end ? starts.count - 1 : starts.lastIndex { $0 <= scrollView.contentOffset.x + 40 } ?? 0)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let c = Palette.cell, top: CGFloat = 8, left: CGFloat = eraser == nil ? 0 : c.width + 10
-        eraser?.frame = CGRect(x: 6, y: top + c.height / 2, width: c.width, height: c.height)
-        scroll.frame = CGRect(x: left, y: 0, width: bounds.width - left, height: top + c.height * 2)
-        let rows = buttons.count > 6 ? 2 : 1, columns = (buttons.count + rows - 1) / rows
-        let width = CGFloat(columns) * c.width, inset = rows == 1 ? max(0, (scroll.bounds.width - width) / 2) : 0
-        for (i, b) in buttons.enumerated() {
-            b.frame = CGRect(x: inset + CGFloat(i / rows) * c.width, y: top + (rows == 1 ? c.height / 2 : CGFloat(i % rows) * c.height), width: c.width, height: c.height)
+        let c = Palette.cell, w = bounds.width, side = max(12, (w - 720) / 2), left = eraser == nil ? 0 : side + c.width
+        var x = w - side
+        for b in switches.reversed() { x -= 38; b.frame = CGRect(x: x, y: 10, width: 38, height: 38); x -= 8 }
+        brush.frame = CGRect(x: side, y: 10, width: max(60, min(320, x - side - 8)), height: 38)
+        let tab = (w - side * 2) / CGFloat(tabs.count)
+        for (i, b) in tabs.enumerated() { b.frame = CGRect(x: side + CGFloat(i) * tab, y: 56, width: tab, height: 30) }
+        let top: CGFloat = eraser == nil ? 74 : 94
+        eraser?.frame = CGRect(x: side - 6, y: top, width: c.width, height: c.height)
+        scroll.frame = CGRect(x: left, y: top, width: w - left, height: c.height)
+        starts = []
+        if eraser == nil {
+            let inset = max(0, (w - CGFloat(buttons.count) * c.width) / 2)
+            for (i, b) in buttons.enumerated() { b.frame = CGRect(x: inset + CGFloat(i) * c.width, y: 0, width: c.width, height: c.height) }
+            scroll.contentSize = CGSize(width: w, height: c.height); return
         }
-        scroll.contentSize = CGSize(width: max(width + 8, scroll.bounds.width), height: scroll.bounds.height)
+        var at: CGFloat = 0, i = 0
+        for g in Palette.groups {
+            starts.append(at)
+            for _ in g.tools { buttons[i].frame = CGRect(x: at, y: 0, width: c.width, height: c.height); at += c.width; i += 1 }
+            at += 14
+        }
+        scroll.contentSize = CGSize(width: at, height: c.height)
     }
 }

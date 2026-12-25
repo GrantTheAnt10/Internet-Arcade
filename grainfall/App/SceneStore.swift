@@ -33,7 +33,7 @@ enum SceneStore {
         while FileManager.default.fileExists(atPath: url.path) { url = folder.appendingPathComponent("\(base) \(n)").appendingPathExtension(fileExtension); n += 1 }
         guard let data = pack(world.snapshot()) else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url, options: .atomic)
-        try? world.image()?.pngData()?.write(to: thumbnail(url))
+        try? world.image(bottom: 230)?.pngData()?.write(to: thumbnail(url))
     }
     static func thumbnail(_ url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("png") }
     static func load(_ url: URL) -> Data? { (try? Data(contentsOf: url)).flatMap(unpack) }
@@ -41,6 +41,10 @@ enum SceneStore {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
         return files.filter { $0.pathExtension == fileExtension }.sorted { date($0) > date($1) }
+    }
+    static func age(_ url: URL) -> String {
+        guard let d = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return "" }
+        return DateFormatter.localizedString(from: d, dateStyle: .medium, timeStyle: .short)
     }
     static func delete(_ url: URL) { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: thumbnail(url)) }
 }
