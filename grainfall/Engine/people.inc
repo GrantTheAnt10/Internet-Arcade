@@ -649,7 +649,7 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     case FIGHT: stepBrawl(s, p, x, y); break;
     case FETCH:
         if (--p->timer <= 0) { if (s->shun[p->tx] < 200) s->shun[p->tx] += 60; p->job = IDLE; p->timer = 20; break; }
-        if (abs(away) > 1) { advance(s, p, dir, v); break; }
+        if (abs(away) > (p->ty < y - 6 ? 0 : 1)) { advance(s, p, dir, v); break; }       // a ladder has to stand right under the spot, the next column may have a lower ceiling
         p->job = DIG; p->timer = (int16_t)(700 + (y > p->ty ? (y - p->ty) * 2 : 0)); break;       // time enough for the climb
     case DIG:
         if (--p->timer <= 0 || !p->lot) { p->job = p->count && p->lot ? HAUL : IDLE; if (p->job == HAUL) haul(s, p); break; }

@@ -2,6 +2,10 @@
 #include "../Engine/sand.c"
 #include <stdio.h>
 #include <stdlib.h>
+// Our own dice: rand() differs between systems, and a world that fails on one has to fail on all of them.
+static int64_t dice = 1;
+static int roll(void) { return (int)(dice = 16807 * dice % 2147483647); }
+static void reseed(unsigned n) { dice = n % 2147483647 ? n % 2147483647 : 1; }
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
@@ -93,11 +97,11 @@ static void revoltTest(void) {                          // rage in a town withou
 static void wildTest(void) {                            // anything goes; nobody may leave the world or lose their clan
     static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK, T_FOLK, T_FOLK, T_RAGE, T_RAGE, T_PEACE};
     for (int seed = 1; seed <= 8; seed++) {
-        srand((unsigned)seed); int w = 60 + seed * 29, h = 90 + seed * 13; Sand *s = sand_create(w, h, (uint32_t)seed);
+        reseed((unsigned)seed); int w = 60 + seed * 29, h = 90 + seed * 13; Sand *s = sand_create(w, h, (uint32_t)seed);
         for (int k = 0; k < 9000 && !fails; k++) {
-            if (rand() % 12 == 0) { int t = rand() % 4 ? rand() % M_COUNT : tools[rand() % 11], x = rand() % w, y = rand() % h; if (t >= M_COUNT || rand() % 5 == 0) sand_paint(s, x, y, x + rand() % 9 - 4, y, rand() % 5, t); }
-            if (rand() % 900 == 0) sand_set_gravity(s, rand() % 3 ? 0 : rand());
-            if (rand() % 6 == 0) continue;              // the game may be paused
+            if (roll() % 12 == 0) { int t = roll() % 4 ? roll() % M_COUNT : tools[roll() % 11], x = roll() % w, y = roll() % h; if (t >= M_COUNT || roll() % 5 == 0) sand_paint(s, x, y, x + roll() % 9 - 4, y, roll() % 5, t); }
+            if (roll() % 900 == 0) sand_set_gravity(s, roll() % 3 ? 0 : roll());
+            if (roll() % 6 == 0) continue;              // the game may be paused
             sand_step(s); news(s); *said = 0; sane(s, "wild"); if (k % 1500 == 1499) CHECK(reload(s, s), "a scene did not load");
         }
         sand_free(s);

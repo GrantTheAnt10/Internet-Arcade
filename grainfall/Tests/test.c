@@ -5,6 +5,10 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+// Our own dice: rand() differs between systems, and a world that fails on one has to fail on all of them.
+static int64_t dice = 1;
+static int roll(void) { return (int)(dice = 16807 * dice % 2147483647); }
+static void reseed(unsigned n) { dice = n % 2147483647 ? n % 2147483647 : 1; }
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
@@ -77,7 +81,7 @@ static void saving(void) {
     CHECK(!diff, "%d cells changed in a round trip", diff);
     CHECK(sand_load(c, d, n) && sand_type_at(c, 30, 199) == M_SAND, "loading into another size");
     CHECK(!sand_load(b, d, n - 1) && !sand_load(b, (const uint8_t *)"nonsense", 8), "accepted a broken file");
-    for (int r = 0; r < 200; r++) { for (int k = 0; k < 400; k++) d[8 + (size_t)rand() % (n - 8)] = (uint8_t)rand(); if (sand_load(b, d, n)) steps(b, 5); }
+    for (int r = 0; r < 200; r++) { for (int k = 0; k < 400; k++) d[8 + (size_t)roll() % (n - 8)] = (uint8_t)roll(); if (sand_load(b, d, n)) steps(b, 5); }
     sand_clear(a); fill(a, 0, 70, 99, 119, M_SAND); int sand = sand_count(a, M_SAND);
     sand_paint(a, 50, 55, 50, 55, 0, T_VORTEX); steps(a, 150);
     CHECK(sand_count(a, M_SAND) < sand - 300, "vortex test scene has nothing in the air");
@@ -101,12 +105,12 @@ static void drop(Sand *s, int x, int n) { for (int k = 0; k < n; k++) sand_paint
 static void fuzz(void) {
     static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK, T_FOLK, T_FOLK, T_RAGE, T_RAGE, T_PEACE};
     for (int seed = 1; seed <= 12; seed++) {
-        srand((unsigned)seed); Sand *s = sand_create(60 + seed * 17, 80 + seed * 13, (uint32_t)seed);
+        reseed((unsigned)seed); Sand *s = sand_create(60 + seed * 17, 80 + seed * 13, (uint32_t)seed);
         for (int k = 0; k < 1500; k++) {
-            int t = rand() % 60 ? rand() % M_COUNT : tools[rand() % 11], w = sand_width(s), h = sand_height(s);
-            sand_paint(s, rand() % (w + 40) - 20, rand() % (h + 40) - 20, rand() % (w + 40) - 20, rand() % (h + 40) - 20, rand() % 7, t);
-            if (rand() % 100 == 0) sand_set_gravity(s, rand());
-            if (rand() % 400 == 0) sand_set_peaceful(s, rand() & 1);
+            int t = roll() % 60 ? roll() % M_COUNT : tools[roll() % 11], w = sand_width(s), h = sand_height(s);
+            sand_paint(s, roll() % (w + 40) - 20, roll() % (h + 40) - 20, roll() % (w + 40) - 20, roll() % (h + 40) - 20, roll() % 7, t);
+            if (roll() % 100 == 0) sand_set_gravity(s, roll());
+            if (roll() % 400 == 0) sand_set_peaceful(s, roll() & 1);
             sand_step(s); news(s);
             if (k % 50 == 0) shot(s, "fuzz", k & 1);
             if (k % 500 == 499) { size_t n = sand_save_size(s); uint8_t *d = malloc(n); sand_save(s, d); CHECK(sand_load(s, d, n), "a scene did not load"); free(d); }
@@ -156,10 +160,10 @@ static void city(int m) {
         Sand *s = NULL; SandTown w = {0}; int tallest = 0;
         for (int go = 0; go < 3 && w.tallest < 3; go++) {       // sand and gravel lie in slopes, where a site for a tower is a matter of luck
             if (s) sand_free(s);
-            s = sand_create(262, 363, (uint32_t)(m + 40 + go * 10)); srand((unsigned)(m + go * 10));
+            s = sand_create(262, 363, (uint32_t)(m + 40 + go * 10)); reseed((unsigned)(m + go * 10));
             for (int k = 0; k < 5; k++) sand_paint(s, 110 + k * 8, 340, 110 + k * 8, 340, 0, T_FOLK);
             sand_set_peaceful(s, true);                         // a torch thrown in a war can cost a wooden town dearly; war() is about that
-            for (int t = 0; t < 19000; t++) { if (t % 200 == 0) give(s, 20 + rand() % 220, 300, mats[m]); sand_step(s); news(s); }
+            for (int t = 0; t < 19000; t++) { if (t % 200 == 0) give(s, 20 + roll() % 220, 300, mats[m]); sand_step(s); news(s); }
             w = sand_town(s); tallest = w.tallest;
         }
         printf("%-9s %3d people, %d houses, %d towers, tallest %d\n", sand_name(mats[m]), w.people, w.houses, w.towers, tallest);
@@ -174,7 +178,7 @@ static void city(int m) {
         for (int x = 0; x < 262; x += 9) { int i = sand_person_near(s, x, 340, 40), j = sand_person_near(c, x, 340, 40); if (i && j && sand_person(s, i, &pa) && sand_person(c, j, &pb) && !strcmp(pa.name, pb.name) && fabsf(pa.x - pb.x) <= 1) { seen++; CHECK(!strcmp(pa.trait, pb.trait) && pa.years == pb.years && pa.kills == pb.kills && !strcmp(pa.clan, pb.clan), "%s changed in a save", pa.name); } }
         CHECK(seen, "nobody recognised after a save");
         CHECK(!sand_load(q, d, len - 1), "accepted a cut-off town"); CHECK(sand_load(q, d, len), "town did not load into a smaller world"); steps(q, 300); steps(c, 300);
-        for (int r = 0; r < 60; r++) { for (int k = 0; k < (r % 4 ? 3 : 60); k++) d[262 * 363 * 5 + 8 + 4 + (size_t)rand() % (len - 262 * 363 * 5 - 12)] = (uint8_t)rand(); if (r % 2) sand_save(s, d); if (sand_load(q, d, len)) steps(q, 40); }
+        for (int r = 0; r < 60; r++) { for (int k = 0; k < (r % 4 ? 3 : 60); k++) d[262 * 363 * 5 + 8 + 4 + (size_t)roll() % (len - 262 * 363 * 5 - 12)] = (uint8_t)roll(); if (r % 2) sand_save(s, d); if (sand_load(q, d, len)) steps(q, 40); }
         free(d); sand_free(q); sand_free(c);
         // tilting the phone throws people about but does not wipe them out
         int before = sand_town(s).people; for (int g = 1; g < 9; g++) { sand_set_gravity(s, g); steps(s, 120); } CHECK(sand_town(s).people >= before * 3 / 4, "tilting killed %d of %d", before - sand_town(s).people, before);
@@ -182,7 +186,7 @@ static void city(int m) {
         // and a nuke does what a nuke does, after which the survivors or newcomers rebuild
         sand_take_events(s); for (int y = 200; y < 320; y++) sand_paint(s, 0, y, 261, y, 0, M_EMPTY); for (int k = 0; k < 10; k++) sand_paint(s, 108 + k * 5, 340, 108 + k * 5, 340, 0, T_FOLK); steps(s, 150); sand_take_events(s); sand_paint(s, 131, 330, 131, 330, 0, T_NUKE); steps(s, 400); CHECK(sand_take_events(s).died >= 7, "a nuke hardly killed anybody"); shot(s, "city_nuked", false);
         for (int k = 0; k < 4; k++) sand_paint(s, 100 + k * 9, 100, 100 + k * 9, 100, 0, T_FOLK);
-        for (int t = 0; t < 7200; t++) { if (t % 200 == 0) give(s, 20 + rand() % 220, 300, M_BRICK); sand_step(s); }
+        for (int t = 0; t < 7200; t++) { if (t % 200 == 0) give(s, 20 + roll() % 220, 300, M_BRICK); sand_step(s); }
         w = sand_town(s); CHECK(w.houses + w.towers > 0, "nothing rebuilt after a nuke (%d people)", w.people); shot(s, "city_rebuilt", false);
         sand_free(s);
     }
@@ -209,7 +213,7 @@ static void people(void) {
 static void feed(Sand *s, int every) {              // steady supply for n columns, scaled to the size of the world
     static const int mats[] = {M_BRICK, M_SAND, M_STONE, M_GLASS, M_WOOD, M_METAL}; static int tick; int w = sand_width(s), h = sand_height(s);
     if (tick++ % (every * 262 / w)) return;
-    give(s, 10 + rand() % (w - 20), h > 90 ? h - 60 : 8, mats[rand() % 6]);
+    give(s, 10 + roll() % (w - 20), h > 90 ? h - 60 : 8, mats[roll() % 6]);
 }
 static void clans(void) {
     Sand *s = sand_create(300, 200, 5); SandClan c[SAND_CLANS]; SandPerson p;
@@ -222,14 +226,14 @@ static void clans(void) {
     CHECK(sand_clans(s, c, 2) == 3, "max limits the count"); CHECK(!*sand_age_name(-1) && !strcmp(sand_age_name(AGE_FUTURE), "Future") && !*sand_age_name(AGE_COUNT), "age names");
     sand_paint(s, 0, 180, 299, 180, 30, M_EMPTY); CHECK(!sand_town(s).people && !sand_person(s, id, &p), "the eraser leaves people"); steps(s, 60); drop(s, 150, 2); CHECK(sand_person_near(s, 150, 190, 9) > 12, "an id was used twice"); steps(s, 60); CHECK(sand_clans(s, c, 4) == 1, "dead clans linger");
     // a world with room for few: never more than four, and a hundredfold drop does no harm
-    for (int k = 0; k < 400; k++) sand_paint(s, rand() % 300, 190, 0, 0, 0, T_FOLK), sand_paint(s, 0, 0, rand() % 300, 190, 0, T_FOLK); CHECK(sand_clans(s, c, 4) <= SAND_CLANS && sand_town(s).people <= 300, "too many"); steps(s, 200);
+    for (int k = 0; k < 400; k++) sand_paint(s, roll() % 300, 190, 0, 0, 0, T_FOLK), sand_paint(s, 0, 0, roll() % 300, 190, 0, T_FOLK); CHECK(sand_clans(s, c, 4) <= SAND_CLANS && sand_town(s).people <= 300, "too many"); steps(s, 200);
     sand_free(s);
     s = sand_create(100, 160, 3); drop(s, 10, 3); drop(s, 80, 3); CHECK(sand_clans(s, c, 4) == 2, "narrow world: %d clans", sand_clans(s, c, 4)); sand_free(s);
     CHECK(!strcmp(sand_name(T_RAGE), "Rage") && !strcmp(sand_name(T_PEACE), "Peace"), "tool names"); uint32_t a[256], b[256], d[256]; sand_swatch(T_RAGE, a, 16); sand_swatch(T_PEACE, b, 16); sand_swatch(T_FOLK, d, 16); CHECK(memcmp(a, b, sizeof a) && memcmp(a, d, sizeof a) && memcmp(b, d, sizeof b), "swatches");
     s = sand_create(LEVEL_W, LEVEL_H, 3); sand_level_start(s, 0); CHECK(!sand_paint(s, 30, 30, 30, 30, 0, T_RAGE) && !sand_paint(s, 30, 30, 30, 30, 0, T_PEACE) && !sand_paint(s, 30, 30, 30, 30, 0, T_FOLK), "a level let its tools be bypassed"); sand_free(s);
 }
 static void ages(int seed) {                        // one group, steady supply: every age in turn, and not too fast
-    Sand *s = sand_create(262, 363, (uint32_t)seed); srand((unsigned)seed); drop(s, 110, 5); int age = 0, at[AGE_COUNT] = {0}, tent = 0, block = 0, tower = 0;
+    Sand *s = sand_create(262, 363, (uint32_t)seed); reseed((unsigned)seed); drop(s, 110, 5); int age = 0, at[AGE_COUNT] = {0}, tent = 0, block = 0, tower = 0;
     for (int t = 1; t < 60 * 60 * 18; t++) {
         feed(s, 200); sand_step(s); news(s); if (t % 10) continue;
         SandTown w = sand_town(s); if (!tent && w.houses) tent = t; if (!block && w.tallest >= 3) block = t; if (!tower && w.tallest >= 7) tower = t;
@@ -253,7 +257,7 @@ static void tempers(void) {
     for (int k = 0; k < 8; k++) { sand_paint(s, 80 + k * 6, 192, 80 + k * 6, 192, 0, T_RAGE); steps(s, 120); } e = sand_take_events(s); CHECK(!e.hits && !e.shots, "%d blows in peaceful mode", e.hits); sand_free(s);
 }
 static void war(int seed) {
-    Sand *s = sand_create(262, 300, (uint32_t)seed); srand((unsigned)seed); drop(s, 30, 6); drop(s, 200, 6); CHECK(sand_town(s).clans == 2, "%d clans", sand_town(s).clans); sand_set_peaceful(s, true); raiseTowns(s, 60 * (seed % 2 ? 60 : 200)); sand_set_peaceful(s, false);
+    Sand *s = sand_create(262, 300, (uint32_t)seed); reseed((unsigned)seed); drop(s, 30, 6); drop(s, 200, 6); CHECK(sand_town(s).clans == 2, "%d clans", sand_town(s).clans); sand_set_peaceful(s, true); raiseTowns(s, 60 * (seed % 2 ? 60 : 200)); sand_set_peaceful(s, false);
     SandTown w = sand_town(s); int before = w.people, floor = before, from = 0, to = 0; sand_take_events(s); memset(kinds, 0, sizeof kinds); CHECK(w.clans >= 2, "%d clans before the war", w.clans);
     for (int t = 0; t < 60 * 60 && !from; t++) { if (t % 120 == 0) for (int x = 10; x < 262; x += 50) sand_paint(s, x, 285, x, 285, 0, T_RAGE); sand_step(s); news(s); if (sand_town(s).wars) from = t + 1; }
     CHECK(from, "no amount of rage starts a war"); CHECK(sand_town(s).status == TOWN_WAR, "status %d in a war", sand_town(s).status);
@@ -280,24 +284,24 @@ static void oldScenes(void) {                       // what version 1.1 wrote: c
     CHECK(sand_load(b, d, len) && sand_load(c, d, len) && sand_town(c).people == NF, "an old town in another size"); steps(b, 500); steps(c, 500);
     CHECK(!sand_load(a, d, len - 1) && !sand_load(a, d, 8 + N * 5 + 5), "accepted a cut-off old town"); d[8 + N * 5] = 'X'; CHECK(!sand_load(a, d, len), "accepted an unknown chunk"); d[8 + N * 5] = 'T';
     d[8 + N * 5 + 4] = 255; CHECK(!sand_load(a, d, len), "accepted a wrong count"); d[8 + N * 5 + 4] = NF; CHECK(sand_load(a, d, 8 + N * 5) && !sand_town(a).people, "a scene without a town");
-    for (int r = 0; r < 300; r++) { for (int k = 0; k < 8; k++) d[8 + N * 5 + 10 + (size_t)rand() % (len - 8 - N * 5 - 10)] = (uint8_t)rand(); CHECK(sand_load(b, d, len), "old towns are clamped"); steps(b, 20); }
+    for (int r = 0; r < 300; r++) { for (int k = 0; k < 8; k++) d[8 + N * 5 + 10 + (size_t)roll() % (len - 8 - N * 5 - 10)] = (uint8_t)roll(); CHECK(sand_load(b, d, len), "old towns are clamped"); steps(b, 20); }
     // damaged new towns, checked by what they do afterwards
     sand_clear(a); drop(a, 20, 6); drop(a, 110, 6); raiseTowns(a, 5000); for (int x = 10; x < W; x += 40) sand_paint(a, x, 150, x, 150, 0, T_RAGE); steps(a, 100); size_t n = sand_save_size(a); free(d); d = malloc(n); int took = 0;
     for (size_t cut = 8 + N * 5 + 1; cut < n; cut += 7) { uint8_t *e = malloc(cut); sand_save(a, d); memcpy(e, d, cut); CHECK(!sand_load(b, e, cut), "accepted %zu of %zu bytes", cut, n); free(e); }
-    for (int r = 0; r < 500; r++) { sand_save(a, d); for (int k = 0; k < 1 + r % 9; k++) d[8 + N * 5 + (size_t)rand() % (n - 8 - N * 5)] = (uint8_t)(r % 3 ? rand() : rand() % 6); if (sand_load(b, d, n)) { took++; steps(b, 40); news(b); for (int id2 = 1; id2 < 30; id2++) sand_person(b, id2, &p); } }
+    for (int r = 0; r < 500; r++) { sand_save(a, d); for (int k = 0; k < 1 + r % 9; k++) d[8 + N * 5 + (size_t)roll() % (n - 8 - N * 5)] = (uint8_t)(r % 3 ? roll() : roll() % 6); if (sand_load(b, d, n)) { took++; steps(b, 40); news(b); for (int id2 = 1; id2 < 30; id2++) sand_person(b, id2, &p); } }
     CHECK(took > 50, "only %d damaged towns got past the checks", took); free(d); sand_free(a); sand_free(b); sand_free(c);
 }
 static void sizes(void) {
     static const int dim[][3] = {{100, 40, 7}, {100, 200, 12}, {100, 900, 12}, {30, 40, 2}, {420, 900, 12}, {420, 60, 10}, {200, 90, 12}};
     for (size_t k = 0; k < sizeof dim / sizeof *dim; k++) for (int seed = 1; seed <= 2; seed++) {
-        Sand *s = sand_create(dim[k][0], dim[k][1], (uint32_t)seed); srand((unsigned)seed); drop(s, dim[k][0] / 5, dim[k][0] < 60 ? 2 : 4); if (dim[k][0] > 60) drop(s, dim[k][0] * 3 / 4, 4);
+        Sand *s = sand_create(dim[k][0], dim[k][1], (uint32_t)seed); reseed((unsigned)seed); drop(s, dim[k][0] / 5, dim[k][0] < 60 ? 2 : 4); if (dim[k][0] > 60) drop(s, dim[k][0] * 3 / 4, 4);
         raiseTowns(s, dim[k][0] > 300 ? 9000 : 15000); SandTown w = sand_town(s); printf("%dx%d: %d people, %d clans, %d houses, %d towers, tallest %d, %s\n", dim[k][0], dim[k][1], w.people, w.clans, w.houses, w.towers, w.tallest, sand_age_name(w.age));
         CHECK(w.people >= dim[k][2], "%dx%d: %d people left", dim[k][0], dim[k][1], w.people); CHECK(dim[k][0] < 60 || w.houses + w.towers > 0, "%dx%d: nothing built", dim[k][0], dim[k][1]);
         uint32_t *p = malloc((size_t)(dim[k][0] * dim[k][1]) * 4), *g = malloc((size_t)(sand_glow_width(s) * sand_glow_height(s)) * 4); sand_render(s, p, g, false); sand_render(s, p, g, true); free(p); free(g); sand_free(s);
     }
 }
 static void ages60(int seed) {                      // an hour of history
-    int w = seed == 3 ? 130 : seed == 4 ? 400 : 262; Sand *s = sand_create(w, 363, (uint32_t)seed * 31); srand((unsigned)seed); drop(s, w / 2 - 10, 5); int wars = 0, ended = 0, was = 0, low = 9999, high = 0, at = 0, longest = 0, clansSeen = 0, unborn = 0; double sum = 0;
+    int w = seed == 3 ? 130 : seed == 4 ? 400 : 262; Sand *s = sand_create(w, 363, (uint32_t)seed * 31); reseed((unsigned)seed); drop(s, w / 2 - 10, 5); int wars = 0, ended = 0, was = 0, low = 9999, high = 0, at = 0, longest = 0, clansSeen = 0, unborn = 0; double sum = 0;
     for (int t = 1; t <= 60 * 60 * 60; t++) {
         feed(s, 240); sand_step(s); news(s); if (t % 30) continue;
         SandTown n = sand_town(s); if (n.wars > was) { wars++; at = t; } if (n.wars < was) { ended++; if (t - at > longest) longest = t - at; } was = n.wars; if (t > 60 * 300) { if (n.people < low) low = n.people; sum += n.people; unborn++; } if (n.people > high) high = n.people; if (n.clans > clansSeen) clansSeen = n.clans;
@@ -334,12 +338,12 @@ static void bVolcano(Sand *s) { for (int k = 0; k < 160; k++) fill(s, 130 - k * 
 static void bNuke(Sand *s) { fill(s, 0, 260, 259, 439, M_SAND); fill(s, 60, 200, 120, 259, M_BRICK); fill(s, 150, 220, 230, 259, M_WOOD); fill(s, 0, 240, 50, 259, M_WATER); sand_paint(s, 130, 160, 130, 160, 0, T_NUKE); }
 static void bHole(Sand *s) { bNuke(s); sand_clear(s); fill(s, 0, 260, 259, 439, M_SAND); sand_paint(s, 130, 200, 130, 200, 0, T_HOLE); }
 
-static void bCity(Sand *s) { for (int k = 0; k < 9; k++) sand_paint(s, 90 + k * 8, 420, 90 + k * 8, 420, 0, T_FOLK); for (int t = 0; t < 20000; t++) { if (t % 100 == 0) give(s, 20 + rand() % 220, 380, t % 300 ? M_BRICK : M_SAND); sand_step(s); } }
+static void bCity(Sand *s) { for (int k = 0; k < 9; k++) sand_paint(s, 90 + k * 8, 420, 90 + k * 8, 420, 0, T_FOLK); for (int t = 0; t < 20000; t++) { if (t % 100 == 0) give(s, 20 + roll() % 220, 380, t % 300 ? M_BRICK : M_SAND); sand_step(s); } }
 static void bVortex(Sand *s) { fill(s, 0, 260, 259, 439, M_SAND); fill(s, 60, 240, 200, 259, M_WATER); sand_paint(s, 130, 230, 130, 230, 0, T_VORTEX); }
 
 static void bTwoClans(Sand *s) { drop(s, 30, 6); drop(s, 200, 6); for (int t = 0; t < 60 * 600 || (sand_town(s).people < 150 && t < 60 * 1200); t++) { feed(s, 200); sand_step(s); } }
 static void benchPeople(void) {                     // what the app does at 50x
-    Sand *s = sand_create(262, 363, 8); srand(8); bTwoClans(s); SandTown a = sand_town(s); double worst = 0, sum = 0; int n = 60 * 120, slow = 0;
+    Sand *s = sand_create(262, 363, 8); reseed(8); bTwoClans(s); SandTown a = sand_town(s); double worst = 0, sum = 0; int n = 60 * 120, slow = 0;
     for (int k = 0; k < n; k++) { feed(s, 200); double t = ms(); sand_step(s); t = ms() - t; sum += t; slow += t > 1; if (t > worst) worst = t; }
     printf("two clans  %d-%d people: step %.3f ms avg, %.2f ms worst, %d of %d over 1 ms\n", a.people, sand_town(s).people, sum / n, worst, slow, n); CHECK(sum / n < .12, "people are too slow"); sand_free(s);
 }

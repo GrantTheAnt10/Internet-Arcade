@@ -1,7 +1,7 @@
 # make -j4 test   sanitizer build of the rule tests and fuzzing, optimised build for the level solutions and long histories
 # make bench      timings
 OUT ?= /tmp/grainfall
-WARN = -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -Wno-misleading-indentation
+WARN = -std=gnu11 -ffp-contract=off -Wall -Wextra -Wno-missing-field-initializers -Wno-misleading-indentation
 SRC = test.c ../Engine/sand.c
 DEP = $(SRC) inside.c ../Engine/sand.h ../Engine/levels.inc ../Engine/town.inc ../Engine/people.inc ../Engine/townsave.inc ../Engine/folkart.inc
 INSIDE = slots edge blame graves crowd trade climb revolt wild

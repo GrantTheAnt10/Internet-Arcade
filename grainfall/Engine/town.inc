@@ -342,7 +342,9 @@ static void assign(Sand *s, int who) {
     int list[MAX_LOTS], n = 0, walls[MAX_LOTS], panes[MAX_LOTS];
     for (int k = 0; k < s->nlots; k++) {
         Lot *b = &s->lots[k]; int m = b->x + LOT / 2;
-        if (b->clan != who || m < s->lo || m > s->hi) continue;
+        if (m < s->lo) m = s->lo;
+        if (m > s->hi) m = s->hi;
+        if (b->clan != who || m < b->x || m >= b->x + LOT) continue;             // any part within reach will do: rubble may block the rest
         if (adrift(s, b) || s->street[m] < b->base - 40) continue;
         walls[n] = b->walls; panes[n] = b->glass; list[n++] = k;
     }
