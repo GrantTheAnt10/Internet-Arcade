@@ -31,9 +31,10 @@ typedef struct {                    // a person; see people.inc
     float x, y, vx, vy, hp, anger;  // x, y: feet
     int16_t tx, ty, timer, foot;    // column and row being worked on, time left for it, row the ladder stands on
     int age, span, id, foe, mate, by;       // ticks lived, ticks to live, then ids: opponent, partner, who struck last
+    uint16_t sick, immune;          // ticks left with the virus, and safe from it
     uint16_t kills, rage, sad;      // the last two run down by themselves
     uint8_t job, act, load, count, lot;     // what they are doing, what is in their hands, whose building (number + 1)
-    uint8_t clan, name, trait, look, rest, stroll, inside, swing, hurt, reload;
+    uint8_t clan, name, trait, look, rest, stroll, inside, veil, swing, hurt, reload;    // veil: how far gone into a doorway, see comeOut()
     int8_t face;
     bool air, climb, ladder, pane, eaten, warrior;
 } Folk;
@@ -41,6 +42,7 @@ typedef struct {                    // a building and its strip of land
     int16_t x, base, top;           // first column, ground floor row, highest planned row
     int16_t low, lowGlass, hookX, hook, adrift, gap;
     int walls, glass, have, want;   // cells missing, cells standing, cells in the plan
+    uint8_t door, ajar;             // how far open, 0 to DOOR_OPEN, and ticks until it swings shut
     uint8_t clan, stage, floors, up, keep, look, theme;     // stage: the age it is built for; up: floors standing; keep: homes it offered before
     bool done;
 } Lot;
@@ -105,10 +107,32 @@ static const Mat MAT[M_COUNT] = {
     [M_CLONER]       = {"Cloner",    STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    204,162,20, 10},
     [M_DRAIN]        = {"Drain",     STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    92, 40, 128,10},
     [M_BLOCK]        = {"Masonry",   STATIC,  0,  0,  0,                       3,    .02f, .003f,  ROOM,  0,   0,   0,    200,170,90, 0},
+    [M_VIRUS]        = {"Virus",     STATIC,  0,  0,  0,                       .3f,  .08f, .004f,  ROOM,  140, 30,  900,  150,92, 226,40},
+    [M_SEED]         = {"Seeds",     POWDER,  60, 0,  0,                       .1f,  .08f, .004f,  ROOM,  0,   0,   0,    206,150,84, 44},
+    [M_SOIL]         = {"Soil",      POWDER,  84, 0,  0,                       .3f,  .06f, .002f,  ROOM,  0,   0,   0,    104,68, 42, 26},
+    [M_LEAF]         = {"Leaves",    POWDER,  8,  0,  0,                       .05f, .06f, .004f,  ROOM,  200, 16,  750,  122,196,58, 60},
+    [M_BAMBOO]       = {"Bamboo",    STATIC,  0,  0,  0,                       .6f,  .07f, .003f,  ROOM,  230, 70,  900,  126,176,74, 14},
+    [M_SAWDUST]      = {"Sawdust",   POWDER,  34, 0,  0,                       .1f,  .09f, .003f,  ROOM,  190, 26,  950,  214,160,98, 30},
+    [M_MAHOGANY]     = {"Mahogany",  STATIC,  0,  0,  0,                       1.6f, .06f, .003f,  ROOM,  280, 250, 1050, 112,44, 34, 12},
+    [M_BIRCH]        = {"Birch",     STATIC,  0,  0,  0,                       .8f,  .07f, .003f,  ROOM,  210, 110, 950,  222,212,190,10},
+    [M_CEMENT]       = {"Cement",    POWDER,  82, 0,  0,                       .4f,  .05f, .002f,  ROOM,  0,   0,   0,    176,174,168,18},
+    [M_WAX]          = {"Wax",       STATIC,  0,  0,  0,                       .4f,  .16f, .003f,  ROOM,  0,   0,   0,    240,228,196,8},
+    [M_MOLTEN_WAX]   = {"Hot wax",   LIQUID,  42, 30, 0,                       .3f,  .14f, .002f,  95,    260, 250, 620,  250,214,132,18},
+    [M_VAPOR]        = {"Acid fumes",GASEOUS, 1,  0,  ACIDPROOF,               0,    .03f, .004f,  120,   0,   0,   0,    132,206,74, 26},
+    [M_BOUNCY]       = {"Bouncy",    POWDER,  70, 0,  0,                       .3f,  .05f, .003f,  ROOM,  0,   0,   0,    238,52, 146,40},
+    [M_FIREWORK]     = {"Fireworks", POWDER,  72, 0,  0,                       .1f,  .1f,  .002f,  ROOM,  0,   0,   0,    232,64, 110,0},
+    [M_BLUE_FIRE]    = {"Blue flame",GASEOUS, 1,  0,  ACIDPROOF,               0,    .24f, 0,      1800,  0,   0,   0,    60, 130,255,0},
+    [M_VIOLET_FIRE]  = {"Violet fire",GASEOUS,1,  0,  ACIDPROOF,               0,    .2f,  0,      900,   0,   0,   0,    190,60, 255,0},
+    [M_GREEN_FIRE]   = {"Green fire",GASEOUS, 1,  0,  ACIDPROOF,               0,    .2f,  0,      900,   0,   0,   0,    70, 230,60, 0},
     [M_EDGE]         = {"Edge",      STATIC,  0,  0,  ACIDPROOF,               1e9f, 0,    0,      ROOM,  0,   0,   0,    0,  0,  0,  0},
 };
 
+static inline bool fiery(int t) { return t == M_FIRE || t >= M_BLUE_FIRE; }
+static inline bool woody(int t) { return t == M_WOOD || t == M_MAHOGANY || t == M_BIRCH; }
+static inline bool pours(int t) { return t > M_EMPTY && t < M_COUNT && MAT[t].cls != STATIC; }     // what a cloner can copy and a tap can give
+
 struct Sand {
+    int flow;                           // see sand_set_flow()
     int w, h, stride, rows, n;
     int cw, ch;                         // size in chunks
     Cell *cells;                        // stride*rows, with a one-cell M_EDGE border
@@ -167,7 +191,7 @@ static inline void put(Sand *s, int i, int type) {     // change material, keep 
     Cell *c = &s->cells[i];
     c->type = (uint8_t)type; c->aux = 0; c->vel = 0;
     c->tag = (uint8_t)((rnd(s) >> 9 & 31) | STAMP(s));
-    if (type == M_FIRE) c->aux = (uint8_t)(18 + (rnd(s) >> 11 & 31));
+    if (fiery(type)) c->aux = (uint8_t)(18 + (rnd(s) >> 11 & 31));
     else if (type == M_SMOKE) c->aux = (uint8_t)(90 + (rnd(s) >> 11 & 127));
     wake(s, i);
 }
@@ -305,7 +329,7 @@ static void explode(Sand *s, Boom b) {
             else if (t == M_BLOCK) s->cells[i] = (Cell){(uint8_t)blockOf(s->cells[i].aux), 0, s->cells[i].tag, 0};
             else if (MAT[t].cls == STATIC) {
                 if (t == M_ICE) s->cells[i].type = M_SNOW;
-                else { put(s, i, t == M_WOOD && chance(s, 300) ? M_ASH : M_EMPTY); continue; }
+                else { put(s, i, woody(t) && chance(s, 300) ? M_ASH : M_EMPTY); continue; }
             }
             float v = 1.5f + f * (3 + b.r * .05f);
             if (!fling(s, i, (dx + frnd(s) * .5f - .25f) * v - (float)DX[s->g], (dy + frnd(s) * .5f - .25f) * v - (float)DY[s->g])) wake(s, i);
@@ -360,11 +384,17 @@ static void lightning(Sand *s, int x, int y) {
 static bool levelAllows(const Sand *s, int x, int y);
 static int levelSlot(const Sand *s, int tool);
 
+void sand_set_flow(Sand *s, int flow) { s->flow = flow < 0 ? -1 : flow > 1 ? 1 : flow - 1; }       // kept as -1, 0, 1
 int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
     int slot = -1, placed = 0;
     if (s->level >= 0) {
         slot = levelSlot(s, tool);
         if (slot < 0 || s->left[slot] <= 0) return 0;
+    }
+    if (tool >= T_PUMP) {               // a tap, three cells wide
+        if (!pours(tool - T_PUMP) || !inside(s, x1, y1) || s->level >= 0) return 0;
+        for (int y = y1 - 1; y <= y1 + 1; y++) for (int x = x1 - 1; x <= x1 + 1; x++) if (inside(s, x, y)) { int i = at(s, x, y); put(s, i, M_CLONER); s->cells[i].aux = (uint8_t)(tool - T_PUMP); s->temp[i] = ROOM; placed++; }
+        return placed;
     }
     if (tool >= T_LIGHTNING) {
         if (!inside(s, x1, y1) || !levelAllows(s, x1, y1)) return 0;
@@ -379,6 +409,7 @@ int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
     if (tool < 0 || tool == M_EDGE || tool >= M_COUNT) return 0;
     int c = MAT[tool].cls, steps = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0);
     int density = c == STATIC || tool == M_EMPTY ? 1024 : c == GASEOUS ? 220 : 330;
+    if (density < 1024 && s->flow) density = s->flow < 0 ? density / 6 : 1024;
     if (steps > 4096) return 0;
     for (int k = 0; k <= steps; k++) {
         int cx = steps ? x0 + (x1 - x0) * k / steps : x1, cy = steps ? y0 + (y1 - y0) * k / steps : y1;
@@ -482,8 +513,10 @@ static void growPlant(Sand *s, int i, int water) {
         if (m != water) put(s, water, M_EMPTY);
         spawn(s, m, M_PLANT); return;
     }
+    put(s, water, M_EMPTY);             // no room to grow, but still thirsty
 }
 
+#include "stuff.inc"
 static void updateCell(Sand *s, int i) {
     Cell *c = &s->cells[i]; int t = c->type; const Mat *m = &MAT[t];
     int nb = i + s->d[(rnd(s) >> 9 & 3) * 2], nt = s->cells[nb].type;     // one random side neighbour
@@ -494,14 +527,15 @@ static void updateCell(Sand *s, int i) {
         if (nt == M_WATER || nt == M_BRINE) { c->aux = 0; s->temp[i] = 60; s->temp[nb] += 60; heatUp(s, nb); return; }
         if (nt == M_EMPTY && chance(s, t == M_COAL ? 120 : 260)) spawn(s, nb, M_FIRE);
         if (t == M_FUSE && c->aux < 9) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_FUSE) ignite(s, i + s->d[k]);
+        if (t == M_VIRUS || t == M_SAWDUST) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == t && chance(s, 160)) ignite(s, i + s->d[k]);
         if (--c->aux == 0) {
-            if (t == M_COAL || (t == M_WOOD && chance(s, 250))) put(s, i, M_ASH);
+            if (t == M_COAL || (woody(t) && chance(s, 250))) put(s, i, M_ASH);
             else spawn(s, i, chance(s, 400) ? M_SMOKE : M_FIRE);
             return;
         }
     }
     switch (t) {
-    case M_FIRE:
+    case M_FIRE: case M_BLUE_FIRE: case M_VIOLET_FIRE: case M_GREEN_FIRE:
         if (c->aux <= 1) { if (chance(s, 200)) put(s, i, M_SMOKE); else put(s, i, M_EMPTY); return; }
         c->aux--; if (nt == M_WATER && chance(s, 500)) { put(s, i, M_EMPTY); return; }
         break;
@@ -524,11 +558,26 @@ static void updateCell(Sand *s, int i) {
         break;
     case M_PLANT:
         for (int k = 0; k < 8; k += 2) if (s->cells[i + s->d[k]].type == M_WATER) { wake(s, i); break; }
-        if (nt == M_WATER && chance(s, 120)) growPlant(s, i, nb);
+        if (c->vel) growStem(s, i);
+        if (!isOpen(s, i + s->d[s->g])) for (int q = 2; q <= 6; q += 4) {        // roots reach for a puddle nearby
+            int d = s->d[(s->g + q) & 7], j = i + d; for (int k = 0; k < 6 && s->cells[j].type == M_EMPTY; k++) j += d;
+            if (s->cells[j].type == M_WATER) { wake(s, i); if (chance(s, 300)) growPlant(s, i, j); break; }
+        }
+        if (nt == M_WATER && chance(s, 700)) { growPlant(s, i, nb); for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_WATER && chance(s, 300)) { growPlant(s, i, i + s->d[k]); break; } }
         return;
+    case M_VIRUS: if (!c->aux) infect(s, i, nb); return;
+    case M_BAMBOO: if (!c->aux) growBamboo(s, i); return;
+    case M_SEED: if (sprout(s, i)) return; break;
+    case M_LEAF: if (flutter(s, i)) return; break;
+    case M_BOUNCY: bounce(s, i); return;
+    case M_FIREWORK: if (c->aux) { flyRocket(s, i); return; } break;
+    case M_CEMENT: if (setCement(s, i, nb)) return; break;
+    case M_VAPOR:
+        if (!(MAT[nt].flags & ACIDPROOF) && chance(s, (uint32_t)(50 / (1 + MAT[nt].strength)))) { put(s, nb, M_EMPTY); if (chance(s, 300)) { put(s, i, M_EMPTY); return; } }
+        break;
     case M_CLONER:
-        if (!c->aux) { if (nt != M_EMPTY && MAT[nt].cls != STATIC) { c->aux = (uint8_t)nt; wake(s, i); } return; }
-        wake(s, i); if (nt == M_EMPTY && c->aux < M_EDGE && chance(s, 160)) spawn(s, nb, c->aux);
+        if (!c->aux) { if (pours(nt)) { c->aux = (uint8_t)nt; wake(s, i); } return; }
+        wake(s, i); if (nt == M_EMPTY && pours(c->aux) && chance(s, 420)) spawn(s, nb, c->aux);
         return;
     case M_DRAIN:
         for (int k = 0; k < 8; k++) { int j = i + s->d[k], q = cls(s, j); if (q != NONE && q != STATIC) put(s, j, M_EMPTY); }
@@ -558,6 +607,12 @@ static void phaseChange(Sand *s, int i, float T) {
     case M_MOLTEN_GLASS: if (T < 420) put(s, i, M_GLASS); break;
     case M_METAL: if (T > 1200) put(s, i, M_MOLTEN_METAL); break;
     case M_MOLTEN_METAL: if (T < 1000) put(s, i, M_METAL); break;
+    case M_ACID: if (T > 150) { put(s, i, M_VAPOR); s->temp[i] = 130; } break;
+    case M_VAPOR: if (T < 40 && chance(s, 12)) put(s, i, M_ACID); break;
+    case M_WAX: if (T > 70) put(s, i, M_MOLTEN_WAX); break;
+    case M_MOLTEN_WAX: if (T < 48 && !s->cells[i].aux) put(s, i, M_WAX); break;
+    case M_SEED: if (T > 230) spawn(s, i, M_FIRE); break;
+    case M_FIREWORK: if (T > 150 && !s->cells[i].aux) { s->cells[i].aux = (uint8_t)(34 + (rnd(s) >> 11 & 31)); wake(s, i); } break;
     case M_CRYO: if (T > -110) { put(s, i, M_EMPTY); } break;
     }
 }
@@ -834,11 +889,22 @@ static uint32_t shade(int t, int aux, int k, int x, int y, uint32_t tick) {
         v = y % 3 == 0 || (x + (row & 1) * 3) % 6 == 0 ? -34 : (int)(hash((uint32_t)(row * 57 + (x + (row & 1) * 3) / 6)) & 15) - 8; return rgb(q->r + v, q->g + v, q->b + v);
     }
     case M_WOOD: v = (int)(hash((uint32_t)(x * 7)) & 31) - 16 + ((y + (int)(hash((uint32_t)x) & 31)) % 23 == 0 ? -26 : 0) + (k & 7); return rgb(m->r + v, m->g + v, m->b + v);
+    case M_MAHOGANY: v = (int)(hash((uint32_t)(x * 5 + 3)) & 31) - 14 + ((y + x / 3) % 19 == 0 ? -20 : 0) + (k & 7); return rgb(m->r + v, m->g + v / 2, m->b + v / 2);
+    case M_BIRCH: if ((hash((uint32_t)(y * 131 + x / 4 * 7)) & 15) == 0) return rgb(74, 66, 62); v = (int)(hash((uint32_t)(x * 7)) & 15) - 8 + (k & 7); return rgb(m->r + v, m->g + v, m->b + v);
+    case M_BAMBOO: v = y % 9 == 0 ? -44 : y % 9 == 1 ? 26 : (x % 4 == 0 ? 22 : 0) + (k & 7); return rgb(m->r + v, m->g + v, m->b + v / 2);
+    case M_VIRUS: if (aux) return aux & 4 ? rgb(255, 190, 90) : rgb(255, 110, 60); v = (int)(hash((uint32_t)(k * 91 + x * 3 + y * 7) + (tick >> 4)) & 63) - 26; return (hash((uint32_t)(x / 2 * 19 + y / 2 * 61)) & 7) == 0 ? rgb(236, 190 + v / 2, 255) : rgb(m->r + v, m->g + v / 2, m->b + v / 3);
+    case M_CEMENT: v = (k - 16) / 2 - (aux ? 54 : 0); return rgb(m->r + v, m->g + v, m->b + v);
+    case M_FIREWORK: v = (x + y) % 6; return aux ? rgb(255, 250, 210) : v < 3 ? rgb(m->r + k, m->g, m->b) : rgb(250, 240, 246);
+    case M_BLUE_FIRE: return aux > 32 ? rgb(230, 246, 255) : aux > 20 ? rgb(130, 206, 255) : aux > 9 ? rgb(52, 120, 255) : rgb(30, 44, 170);
+    case M_VIOLET_FIRE: return aux > 32 ? rgb(255, 226, 255) : aux > 20 ? rgb(236, 130, 255) : aux > 9 ? rgb(176, 50, 240) : rgb(90, 24, 150);
+    case M_GREEN_FIRE: return aux > 32 ? rgb(240, 255, 200) : aux > 20 ? rgb(170, 255, 90) : aux > 9 ? rgb(60, 214, 50) : rgb(20, 116, 40);
+    case M_BOUNCY: return lut[t][k];
     case M_METAL: v = ((x + y) & 7) == 0 ? 26 : (k & 7) - 4; if (x % 12 == 2 && y % 12 == 2) v = -40; break;
     case M_GLASS: v = ((x + 2 * y) % 17 < 2) ? 60 : 0; return rgb(m->r + v, m->g + v, m->b + v);
     case M_ICE: v = ((x - y) & 15) < 2 ? 34 : (k & 7); return rgb(m->r + v, m->g + v / 2, m->b);
     case M_TNT: return y % 8 < 2 ? rgb(236, 226, 206) : lut[t][k];
-    case M_CLONER: return ((x + y) & 3) < 2 ? rgb(255, 208, 40) : rgb(60, 48, 10);
+    case M_CLONER: if (aux) return ((x + y) & 1) && aux < M_COUNT ? lut[aux][k] : rgb(92, 196, 74);
+        return ((x + y) & 3) < 2 ? rgb(255, 208, 40) : rgb(60, 48, 10);
     case M_DRAIN: return ((x - y) & 3) < 2 ? rgb(150, 70, 200) : rgb(30, 12, 44);
     case M_LAVA: case M_MOLTEN_GLASS: case M_MOLTEN_METAL:
         v = (int)(hash((uint32_t)(k * 77) + (tick >> 4)) & 63) - 24; return rgb(m->r + v, m->g + v + (k > 24 ? 60 : 0), m->b + v / 3);
@@ -892,12 +958,13 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
             if (!t) { o[x] = plan && plan[x] ? planColor(s, at(s, x, y), x + 1, y + 1, 0, sky[x]) : sky[x]; continue; }
             uint32_t v = shade(t, c[x].aux, c[x].tag & 31, x, y, s->tick);
             float *q = gl + x / 4 * 3;
-            if (t == M_FIRE || t == M_LAVA || t == M_MOLTEN_GLASS || t == M_MOLTEN_METAL) { q[0] += (float)(v & 255) * .045f; q[1] += (float)(v >> 8 & 255) * .03f; q[2] += (float)(v >> 16 & 255) * .02f; }
+            if (fiery(t) || t == M_LAVA || t == M_MOLTEN_GLASS || t == M_MOLTEN_METAL) { q[0] += (float)(v & 255) * .045f; q[1] += (float)(v >> 8 & 255) * .03f; q[2] += (float)(v >> 16 & 255) * .02f; }
             else if (T[x] > 450 && MAT[t].cls != GASEOUS) {              // hot things glow
                 int e = (int)((T[x] - 450) * .28f); if (e > 220) e = 220;
                 v = rgb((int)(v & 255) + e, (int)(v >> 8 & 255) + e * 2 / 5, (int)(v >> 16 & 255) + e / 10); q[0] += (float)e * .035f; q[1] += (float)e * .012f;
             } else if (c[x].aux && (MAT[t].flags & CONDUCTS)) { v = rgb(170, 215, 255); q[0] += 3; q[1] += 6; q[2] += 11; }
             else if (t == M_ACID) q[1] += 1.5f;
+            else if (t == M_VIRUS) { q[0] += .8f; q[1] += .3f; q[2] += 1.6f; }
             if (plan && plan[x]) { v = planColor(s, at(s, x, y), x + 1, y + 1, t, v); if ((plan[x] & 7) == P_GLASS && (v & 255) == 255) { q[0] += 1.1f; q[1] += .7f; q[2] += .2f; } else if ((plan[x] & 7) == P_TRIM) { q[0] += (float)(v & 255) * .008f; q[1] += (float)(v >> 8 & 255) * .008f; q[2] += (float)(v >> 16 & 255) * .008f; } }
             o[x] = v;
         }
@@ -947,9 +1014,15 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
 }
 void sand_swatch(int tool, uint32_t *px, int n) {
     drawInit();
+    if (tool >= T_PUMP) {               // the material with a tap in front of it
+        static const char *TAP[12] = {"............", "...wwwww....", ".....w......", "....www.....", ".wwwwwwwww..", ".wwwwwwwwww.", ".wwwwwwwwww.", "........www.", "........www.", "............", ".........d..", ".........d.."};
+        sand_swatch(tool - T_PUMP, px, n);
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { int ax = x * 16 / n - 3, ay = y * 16 / n - 2; if (ax < 0 || ay < 0 || ax > 11 || ay > 11) continue; char c = TAP[ay][ax]; bool edge = false; for (int q = 0; q < 9; q++) { int bx = ax + q % 3 - 1, by = ay + q / 3 - 1; if (bx >= 0 && by >= 0 && bx < 12 && by < 12 && TAP[by][bx] == 'w') edge = true; } if (c == 'w') px[y * n + x] = ay < 5 ? rgb(236, 246, 255) : rgb(190, 208, 230); else if (edge) px[y * n + x] = rgb(18, 22, 40); else if (c == 'd') px[y * n + x] = rgb(255, 255, 255); }
+        return;
+    }
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
         uint32_t h = hash((uint32_t)(y * 97 + x * 13 + tool * 1009)), v = rgb(20, 20, 30);
-        if (tool > 0 && tool < M_EDGE) v = shade(tool, tool == M_FIRE ? (int)(y * 40 / n + (int)(h & 7)) : tool == M_SMOKE ? 90 : 0, (int)(h & 31), x, y, 0);
+        if (tool > 0 && tool < M_COUNT && tool != M_EDGE) v = shade(tool, fiery(tool) ? (int)(y * 40 / n + (int)(h & 7)) : tool == M_SMOKE ? 90 : 0, (int)(h & 31), x, y, 0);
         else if (tool == T_BOMB || tool == T_NUKE) {
             int ax = x * 13 / n - 1 - (tool == T_NUKE), ay = y * 13 / n - 1;
             if (ax >= 0 && ay >= 0 && ax < 11 && ay < 11) { uint32_t c = artColor((tool == T_NUKE ? NUKE_ART : BOMB_ART)[ay][ax], tool == T_NUKE); if (c) v = c; }
@@ -980,6 +1053,7 @@ void sand_swatch(int tool, uint32_t *px, int n) {
     }
 }
 const char *sand_name(int tool) {
+    if (tool >= T_PUMP && tool < T_PUMP + M_COUNT) { static char n[32]; snprintf(n, sizeof n, "%s tap", MAT[tool - T_PUMP].name); return n; }
     switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; case T_RAGE: return "Rage"; case T_PEACE: return "Peace"; }
     return tool >= 0 && tool < M_COUNT ? MAT[tool].name : "";
 }

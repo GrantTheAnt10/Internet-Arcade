@@ -12,11 +12,15 @@ enum {
     M_BRINE, M_ASH, M_FUSE, M_TNT, M_GAS, M_NITRO, M_CRYO, M_GRAVEL, M_MOLTEN_GLASS, M_MOLTEN_METAL,
     M_CLONER, M_DRAIN, M_EDGE,
     M_BLOCK,        // masonry people make out of a powder, which `aux` remembers
+    M_VIRUS, M_SEED, M_SOIL, M_LEAF, M_BAMBOO, M_SAWDUST, M_MAHOGANY, M_BIRCH, M_CEMENT, M_WAX, M_MOLTEN_WAX,
+    M_VAPOR, M_BOUNCY, M_FIREWORK,
+    M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE,       // keep these together, see fiery()
     M_COUNT,
     // tools that are not cells
     T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK,
     T_RAGE,         // everybody nearby loses their temper
-    T_PEACE         // everybody nearby calms down, and wars there end
+    T_PEACE,        // everybody nearby calms down, and wars there end
+    T_PUMP = 128    // T_PUMP + a material that flows: a tap that never runs dry
 };
 
 typedef struct Sand Sand;
@@ -32,6 +36,8 @@ void sand_step(Sand *s);
 void sand_set_gravity(Sand *s, int dir);
 /// Paint a line of `tool` between two cells. Returns the number of cells placed.
 int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int radius, int tool);
+/// How thickly loose materials are painted: 0 = a sprinkle, 1 = normal, 2 = solid.
+void sand_set_flow(Sand *s, int flow);
 
 /// RGBA8 pixels, w*h. `glow` is RGBA8 at sand_glow_width x sand_glow_height and is added on top, blurred.
 void sand_render(Sand *s, uint32_t *pixels, uint32_t *glow, bool thermal);

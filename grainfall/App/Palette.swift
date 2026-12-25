@@ -48,13 +48,14 @@ private final class ToolScroll: UIScrollView {
 final class Palette: UIView, UIScrollViewDelegate {
     /// Looking at people is a tool like any other to the player, but the engine never hears of it.
     static let inspect = 100
-    struct Group { let name: String, icon: String, tint: UInt32, tools: [Int] }
+    struct Group { let name: String, tint: UInt32, tools: [Int] }
     static let groups = [
-        Group(name: "Build", icon: "house.fill", tint: 0xFFC24B, tools: [T_FOLK, Palette.inspect, M_SAND, M_BRICK, M_STONE, M_WOOD, M_METAL, M_GLASS, M_GRAVEL]),
-        Group(name: "Liquid", icon: "drop.fill", tint: 0x5AB4FF, tools: [M_WATER, M_LAVA, M_OIL, M_ACID, M_BRINE, M_MOLTEN_METAL, M_CRYO]),
-        Group(name: "Nature", icon: "leaf.fill", tint: 0x6BDD84, tools: [M_FIRE, M_PLANT, M_ICE, M_SNOW, M_COAL, M_SALT, M_ASH, M_STEAM, M_GAS]),
-        Group(name: "Boom", icon: "flame.fill", tint: 0xFF7A59, tools: [T_BOMB, T_NUKE, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO]),
-        Group(name: "Magic", icon: "sparkles", tint: 0xC08CFF, tools: [T_RAGE, T_PEACE, T_HOLE, T_VORTEX, T_LIGHTNING, M_CLONER, M_DRAIN]),
+        Group(name: "Build", tint: 0xFFC24B, tools: [T_FOLK, Palette.inspect, M_SAND, M_BRICK, M_STONE, M_WOOD, M_MAHOGANY, M_BIRCH, M_METAL, M_GLASS, M_CEMENT, M_GRAVEL, M_SAWDUST]),
+        Group(name: "Liquid", tint: 0x5AB4FF, tools: [M_WATER, M_LAVA, M_OIL, M_ACID, M_BRINE, M_MOLTEN_METAL, M_MOLTEN_WAX, M_CRYO]),
+        Group(name: "Nature", tint: 0x6BDD84, tools: [M_SEED, M_SOIL, M_BAMBOO, M_LEAF, M_VIRUS, M_ICE, M_SNOW, M_COAL, M_SALT, M_WAX, M_ASH, M_STEAM, M_GAS, M_VAPOR]),
+        Group(name: "Boom", tint: 0xFF7A59, tools: [M_FIRE, M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE, T_BOMB, T_NUKE, M_FIREWORK, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO]),
+        Group(name: "Magic", tint: 0xC08CFF, tools: [T_RAGE, T_PEACE, T_HOLE, T_VORTEX, T_LIGHTNING, M_BOUNCY, M_CLONER, M_DRAIN]),
+        Group(name: "Taps", tint: 0x9BE15D, tools: [M_SAND, M_WATER, M_FIRE, M_LAVA, M_SEED, M_SOIL, M_BOUNCY, M_FIREWORK, M_OIL, M_ACID, M_SNOW].map { $0 + T_PUMP }),
     ]
     static let height: CGFloat = 218
     private static let cell = CGSize(width: 70, height: 86)
@@ -75,7 +76,7 @@ final class Palette: UIView, UIScrollViewDelegate {
         addSubview(scroll); addSubview(brush); addSubview(time)
         tabs = Palette.groups.enumerated().map { i, g in
             let b = UIButton(type: .custom)
-            b.setImage(Theme.icon(g.icon, 11), for: .normal); b.setTitle(" " + g.name, for: .normal); b.titleLabel?.font = Theme.font(12, .bold)
+            b.setTitle(g.name, for: .normal); b.titleLabel?.font = Theme.font(12, .bold)
             b.layer.cornerRadius = 15; b.layer.cornerCurve = .continuous
             b.addAction(UIAction { [weak self] _ in self?.jump(to: i) }, for: .touchUpInside)
             addSubview(b); return b

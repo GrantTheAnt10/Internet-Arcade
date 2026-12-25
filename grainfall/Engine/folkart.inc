@@ -7,10 +7,17 @@ static void dot(Sand *s, uint32_t *px, int x, int y, uint32_t c) { if (x >= 1 &&
 static uint32_t flagOf(const Sand *s, int clan) { return clan < RUIN ? colorOf(s, clan) : rgb(120, 120, 128); }
 static bool standing(const Lot *b, int y) { return !b->walls || y > b->low || y > b->base - b->up * 8; }     // is this row up yet?
 
+// A door on its way open: flaps and lift doors part in the middle, the others swing aside. Behind it is a lit room.
+static uint32_t doorway(const Lot *b, int dx, int up) {
+    bool parts = b->floors || b->stage == AGE_CAMP; int half = b->floors ? 2 : 1, wide = parts ? half + 1 : 3, gone = (b->door * wide + DOOR_OPEN / 2) / DOOR_OPEN;
+    int from = parts ? abs(dx) : (b->look & 1 ? 1 - dx : dx + 1);            // columns from where the gap starts
+    if (from >= gone) return b->stage == AGE_CAMP ? rgb(74, 48, 46) : b->stage == AGE_FUTURE ? rgb(96, 214, 236) : from == gone ? rgb(176, 122, 76) : rgb(122, 78, 48);
+    return b->stage == AGE_FUTURE ? rgb(206 + up * 6, 236, 255) : b->stage == AGE_CAMP ? rgb(214 - up * 14, 128 - up * 10, 60) : rgb(255, 196 + up * 5, 104 + up * 9);
+}
 // One cell of a building or of a blueprint that has yet to be built. `c` is the colour it would have had.
 static uint32_t planColor(const Sand *s, int i, int x, int y, int t, uint32_t c) {      // x, y in stride space
     int p = s->plan[i], kind = p & 7; bool lit = ((uint32_t)(p >> 3) * 7 + s->tick / 900 + (uint32_t)x / 23 * 5) % 8 < 5;
-    if (kind == P_FOOT || !kind || !s->lotOf[x]) return c;
+    if (kind == P_FOOT || !kind || !s->lotOf[x] || t == M_VIRUS) return c;
     const Lot *b = &s->lots[s->lotOf[x] - 1]; bool up = standing(b, y); if (b->clan == RUIN) lit = false;
     bool shop = b->floors && y > b->base - 7;               // kept dim, so that people in the street stand out
     if (kind == P_GLASS && fits(p, t)) {
@@ -21,6 +28,7 @@ static uint32_t planColor(const Sand *s, int i, int x, int y, int t, uint32_t c)
     }
     if (openType(t)) {
         if (t) return c;
+        if (kind == P_DOOR && b->door && up) return doorway(b, x - doorOf(b), b->base - y);
         if (kind == P_DOOR) return b->stage == AGE_CAMP ? (up ? rgb(44, 28, 30) : c) : up && b->low < b->base - 5 ? (b->floors ? rgb(96, 62, 46) : rgb(96, 58, 34)) : up && !b->walls ? rgb(96, 58, 34) : c;
         if (kind == P_GLASS && up) return shop ? rgb(30, 28, 40) : lit ? b->stage == AGE_FUTURE ? rgb(150, 130, 120) : rgb(150, 112, 58) : rgb(26, 28, 40);
         return (x + y) & 1 && y > b->low - 26 ? mix(c, rgb(96, 156, 235), 50) : c;          // the next floors, as a blueprint
@@ -67,6 +75,7 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
     }
     if (p->hurt > 6) shirt = skin = rgb(255, 255, 255);
     else if (p->rage || p->anger > 70) skin = mix(skin, rgb(255, 40, 30), 130);
+    else if (p->sick) skin = mix(skin, rgb(140, 220, 60), 150);
     if (thermal) shirt = skin = hair = legs = hem = hat = rgb(255, 170, 60);
     int g = s->g == 1 || s->g == 7 ? 0 : s->g & 6, ux = -DX[g], uy = -DY[g], rx = -uy, ry = ux, X = (int)p->x, Y = (int)p->y, beat = (int)(s->tick / 7 + (uint32_t)p->id);
     if (!thermal && !g && !(p->ladder || p->climb)) for (int r = 0; r < (p->rest ? 3 : child ? 5 : 7); r++) for (int c = p->rest ? -4 : -2; c <= (p->rest ? 3 : 2); c++) {     // a soft shadow lifts them off whatever is behind
@@ -80,7 +89,7 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
     }
     if ((act == DANCE || act == PLAY) && beat % 3 == 0 && !p->air) Y--;
 #define AT(c, r, col) dot(s, px, X + rx * (c) + ux * (r), Y + ry * (c) + uy * (r), col)
-    int walk = (int)((s->tick / 5 + p->look) & 1); bool there = abs(p->tx - (int)p->x) <= 1, moving = works || p->job == FLEE || p->job == HOME || p->job == MOVE || p->job == TRADE || (p->job == ACT && !there && act != YIELD) || (p->job == IDLE && p->stroll > 0 && !there);
+    int walk = (int)((s->tick / 5 + p->look) & 1); bool there = abs(p->tx - (int)p->x) <= 1, moving = works || p->job == FLEE || p->job == HOME || (p->job == ENTER && !there) || p->job == MOVE || p->job == TRADE || (p->job == ACT && !there && act != YIELD) || (p->job == IDLE && p->stroll > 0 && !there);
     bool arms = (p->count && !p->warrior) || p->air || p->climb || p->ladder || act == YIELD || (act == DANCE && beat & 1);
     if (p->timer > 0 && p->job == IDLE) moving = false;
     if (p->job == MARCH || p->job == FIGHT) moving = !p->swing && !(p->foe && p->job == MARCH);
@@ -109,12 +118,21 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
 #undef AT
 }
 
+static void drawVeiled(Sand *s, uint32_t *px, const Folk *p, bool thermal) {        // somebody in a doorway, half gone already
+    uint32_t was[16][13]; int X = (int)p->x - 6, Y = (int)p->y - 13;
+#define CELLS for (int r = 0; r < 16; r++) for (int c = 0; c < 13; c++) if (X + c >= 1 && X + c <= s->w && Y + r >= 1 && Y + r <= s->h)
+    CELLS was[r][c] = px[(Y + r - 1) * s->w + X + c - 1];
+    drawPerson(s, px, p, thermal);
+    CELLS { uint32_t *o = &px[(Y + r - 1) * s->w + X + c - 1]; *o = mix(*o, was[r][c], p->veil * 256 / VEIL); }
+#undef CELLS
+}
 static void drawFlag(Sand *s, uint32_t *px, int x, int y, int pole, uint32_t c) {       // (x, y) is the foot of the pole
     for (int q = 0; q < pole; q++) dot(s, px, x, y - q, rgb(170, 160, 160));
     for (int k = 1; k <= 5; k++) { int wave = (int)((s->tick / 9 + (uint32_t)(10 - k)) % 4) == 0; for (int r = 0; r < 3; r++) if (k < 5 || r != 1) dot(s, px, x + k, y - pole + 1 + r + wave, r == 2 ? mix(c, 0xff000000u, 70) : c); }
 }
 static void drawLot(Sand *s, uint32_t *px, const Lot *b) {
     int mid = b->x + 11; uint32_t flag = flagOf(s, b->clan);
+    if (b->door > 4) { float f = (float)b->door / DOOR_OPEN; addGlow(s, doorOf(b) - 1, b->base - 3, 60 * f, 40 * f, 16 * f); }
     if (!b->floors) {
         if (b->walls && b->have * 4 < b->want * 3) return;
         if (b->stage == AGE_CAMP) {
@@ -196,7 +214,10 @@ static void drawTown(Sand *s, uint32_t *px, bool thermal) {
             uint32_t *o = &px[(y - 1) * s->w + x - 1]; *o = mix(c ? rgb(134, 92, 48) : rgb(170, 122, 66), *o, p->foot - top > 40 && y > top + 12 ? 170 : 0);      // a very long one would hide the town
         }
     }
-    for (int pass = 0; pass < 2; pass++) for (int k = 0; k < s->nfolk; k++) if (!s->folk[k].inside && s->folk[k].warrior == pass) drawPerson(s, px, &s->folk[k], thermal);
+    for (int pass = 0; pass < 2; pass++) for (int k = 0; k < s->nfolk; k++) {
+        const Folk *p = &s->folk[k]; if (p->inside || p->veil >= VEIL || p->warrior != pass) continue;
+        if (p->veil) drawVeiled(s, px, p, thermal); else drawPerson(s, px, p, thermal);
+    }
     if (thermal) return;
     for (int k = 0; k < s->nfolk; k++) {                // "bricks, please"
         const Folk *p = &s->folk[k]; if (s->clans[p->clan].mood != TOWN_HUNGRY || p->inside || p->job != IDLE || (s->tick + (uint32_t)p->id * 211) % 900 > 150) continue;

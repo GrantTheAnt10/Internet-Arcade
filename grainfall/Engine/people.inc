@@ -152,7 +152,7 @@ static void blastFolk(Sand *s, Boom b) {
     for (int k = 0; k < s->nfolk; k++) {
         Folk *p = &s->folk[k]; float dx = p->x - (float)b.x, dy = p->y - 3 - (float)b.y, d = sqrtf(dx * dx + dy * dy) + .1f, f = 1 - d / (b.r * 1.15f);
         if (f <= 0) continue;
-        p->hp -= f * 230; p->by = 0; p->inside = 0; p->job = FLEE; p->timer = 120; p->air = true;
+        p->hp -= f * 230; p->by = 0; p->inside = p->veil = 0; p->job = FLEE; p->timer = 120; p->air = true;
         p->vx = dx / d * f * (3 + b.r * .05f); p->vy = dy / d * f * (3 + b.r * .05f) - 1.2f;
     }
 }
@@ -246,7 +246,7 @@ static void muster(Sand *s, int k) {
     most = able * (c->attacker ? 7 : 8) / 10; if (most > theirs + 3) most = theirs + 3; if (most > 10) most = 10; if (most < 3) most = able < 3 ? able : 3;
     for (int pass = 0; pass < 2 && have < most; pass++) for (int q = 0; q < s->nfolk && have < most; q++) {
         Folk *p = &s->folk[q]; if (p->clan != k || p->warrior || !fighter(p) || p->rest || p->hp < 70 || (!pass && p->trait != BRAVE && p->trait != HOTHEAD && !leads(s, p))) continue;
-        p->warrior = true; p->inside = 0; letGo(p, MARCH, 0); p->act = 0; p->tx = 0; have++;
+        p->warrior = true; comeOut(s, p); letGo(p, MARCH, 0); p->act = 0; p->tx = 0; have++;
     }
 }
 static void startWar(Sand *s, int a, int b) {
@@ -374,7 +374,7 @@ static void moodTool(Sand *s, int x, int y, bool rage) {
     for (int k = 0; k < s->nfolk; k++) {
         Folk *p = &s->folk[k]; float dx = p->x - (float)x, dy = p->y - 3 - (float)y; if (dx * dx + dy * dy > 31 * 31) continue;
         touched[p->clan]++;
-        if (rage && !s->peaceful) { p->anger = 100; p->rage = 700; if (p->inside) { p->inside = 0; letGo(p, IDLE, 5); } if (k % 2 == 0) puff(s, p->x, p->y - 9, ANGER); }
+        if (rage && !s->peaceful) { p->anger = 100; p->rage = 700; if (p->inside) { comeOut(s, p); letGo(p, IDLE, 5); } if (k % 2 == 0) puff(s, p->x, p->y - 9, ANGER); }
         else if (!rage) { p->anger = p->rage = 0; p->sad = 0; if (p->job == FIGHT) letGo(p, ACT, 150), p->act = WAVE; if (k % 2 == 0) puff(s, p->x, p->y - 9, HEART); }
     }
     for (int a = 0; a < SAND_CLANS; a++) if (touched[a]) {
@@ -402,7 +402,7 @@ static void splinter(Sand *s, int k, bool revolt) {
     }
     for (int pass = 0; pass < 3; pass++) for (int q = 0; q < s->nfolk && leave > 0; q++) {
         Folk *p = &s->folk[q]; if (p->clan != k || leads(s, p) || p->age < GROWN || (first < 0 && elder(p)) || (!pass && p->trait != HOTHEAD) || (pass == 1 && abs((int)p->x - home) > s->w / 3)) continue;
-        p->clan = (uint8_t)found; p->inside = 0; p->lot = 0; letGo(p, MOVE, 60 + s->w * 4); p->tx = (int16_t)home; p->mate = 0; leave--; if (first < 0) first = q;
+        p->clan = (uint8_t)found; comeOut(s, p); p->lot = 0; letGo(p, MOVE, 60 + s->w * 4); p->tx = (int16_t)home; p->mate = 0; leave--; if (first < 0) first = q;
     }
     countClans(s); digLines(s); setTension(s, k, found, s->peaceful ? 0 : revolt ? 100 : 60); s->cause[k][found] = s->cause[found][k] = revolt ? POWER : GRUDGE; c->split = -240;
     if (first < 0) { d->used = false; for (int q = 0; q < s->nlots; q++) if (s->lots[q].clan == found) s->lots[q].clan = (uint8_t)k; return; }
@@ -413,7 +413,7 @@ static void sendTrader(Sand *s, int k) {
     Folk *p = NULL; int n = 0; char nm[24];
     for (int q = 0; q < s->nfolk; q++) { Folk *f = &s->folk[q]; if (f->clan == k && idle(f) && !f->count && !elder(f) && rnd(s) % (uint32_t)++n == 0) p = f; }
     if (!p) return;
-    p->inside = 0; letGo(p, TRADE, 0); p->tx = (int16_t)(p->x < (float)s->w / 2 ? 1 : s->w); p->timer = (int16_t)(400 + abs(p->tx - (int)p->x) * 6);
+    comeOut(s, p); letGo(p, TRADE, 0); p->tx = (int16_t)(p->x < (float)s->w / 2 ? 1 : s->w); p->timer = (int16_t)(400 + abs(p->tx - (int)p->x) * 6);
     if (quietFor(s, NEWS_TOWN, 5400)) tell(s, NEWS_TOWN, k, "The %s have run out and send %s to trade far away", clanName(&s->clans[k], nm), nameOf(p));
 }
 static void buy(Sand *s, Folk *p) {
@@ -485,7 +485,7 @@ static void stepClans(Sand *s) {
 }
 
 /* ---------- one person ---------- */
-static bool harmful(const Sand *s, int i) { int t = s->cells[i].type; return t == M_FIRE || deadly(t) || (t && s->temp[i] > 250) || (MAT[t].fuel && s->cells[i].aux); }
+static bool harmful(const Sand *s, int i) { int t = s->cells[i].type; return fiery(t) || deadly(t) || (t && s->temp[i] > 250) || (MAT[t].fuel && s->cells[i].aux); }
 static void advance(Sand *s, Folk *p, int dir, float v) {
     float nx = p->x + (float)dir * v; int x = (int)p->x, cx = (int)nx, y = (int)p->y, up = 0; p->face = (int8_t)dir;
     if (cx == x) { p->x = nx; return; }
@@ -514,6 +514,17 @@ static bool take(Sand *s, Folk *p) {
 static void haul(Sand *s, Folk *p) { p->job = HAUL; const Lot *b = &s->lots[p->lot - 1]; p->tx = (int16_t)(b->x + 2 + (int)(rnd(s) >> 8) % (LOT - 4)); p->timer = (int16_t)(400 + abs(p->tx - (int)p->x) * 5); }
 static int doorOf(const Lot *b) { return b->x + (b->floors ? 11 : b->stage == AGE_CAMP ? (b->look & 1 ? 14 : 8) : b->stage == AGE_VILLAGE ? (b->look & 1 ? 13 : 9) : b->look & 1 ? 14 : 8); }
 static int fireOf(const Lot *b) { return b->x + (b->look & 1 ? 2 : 20); }           // the campfire beside a tent
+// Doors open for somebody standing at them and close behind them. Stepping through takes VEIL ticks each way; a veil
+// beyond that is somebody still behind the door, waiting for it to open.
+static bool holdDoor(Sand *s, int x) {                  // true once it is wide open
+    if (!s->lotOf[x]) return true;
+    Lot *b = &s->lots[s->lotOf[x] - 1]; b->ajar = 22; return b->door >= DOOR_OPEN;
+}
+static void comeOut(Sand *s, Folk *p) {
+    if (!p->inside) return;
+    p->inside = 0; int x = (int)p->x; if (s->lotOf[x]) p->veil = (uint8_t)(VEIL + DOOR_OPEN - s->lots[s->lotOf[x] - 1].door);
+}
+static void stepDoors(Sand *s) { for (int k = 0; k < s->nlots; k++) { Lot *b = &s->lots[k]; if (b->ajar) { b->ajar--; if (b->door < DOOR_OPEN) b->door++; } else if (b->door) b->door--; } }
 static bool goHome(Sand *s, Folk *p, int far) {
     int x = (int)p->x, best = -1;
     for (int k = 0, at = s->nlots ? (int)(rnd(s) >> 8) % s->nlots : 0; k < s->nlots; k++) { int q = (at + k) % s->nlots; const Lot *b = &s->lots[q]; if (b->clan != p->clan || !homes(b)) continue; int d = abs(doorOf(b) - x); if (d < far) { far = d; best = q; if (d < 40) break; } }
@@ -532,7 +543,7 @@ static void mind(Sand *s, Folk *p) {
     d = d > 0 ? d * (p->trait == HOTHEAD ? 1.8f : p->trait == KIND || p->trait == JOKER ? .5f : 1) : d * (p->trait == HOTHEAD ? .6f : p->trait == KIND ? 1.6f : 1);
     if (!p->rage) p->anger = fmaxf(0, fminf(s->peaceful ? 30 : 100, p->anger + d));
     if (p->trait == HOTHEAD && !s->peaceful && p->age >= GROWN && !c->calm && chance(s, 6)) p->anger = 100;        // got out of bed on the wrong side
-    if (c->enemy >= 0 && !p->warrior && p->job != FLEE && !p->inside && p->job != HOME) {      // take shelter when the enemy is at the door
+    if (c->enemy >= 0 && !p->warrior && p->job != FLEE && !p->inside && p->job != HOME && p->job != ENTER) {      // take shelter when the enemy is at the door
         if (p->job < FETCH || p->job > BUILD || p->age < GROWN) { if (goHome(s, p, 200)) return; }
         const Clan *e = &s->clans[c->enemy];
         if (e->used) for (int k = 0; k < s->nfolk; k++) { const Folk *q = &s->folk[k]; if (q->clan == c->enemy && q->warrior && fabsf(q->x - p->x) < 44) { if (!goHome(s, p, 200)) { p->job = FLEE; p->timer = 90; p->face = q->x > p->x ? -1 : 1; } else p->foe = q->id; break; } }
@@ -569,15 +580,35 @@ static void leisure(Sand *s, Folk *p, int x, int y) {
     p->tx = (int16_t)(x + (int)(rnd(s) >> 8) % 41 - 20); if (p->tx < 2) p->tx = 2; if (p->tx > s->w - 1) p->tx = (int16_t)(s->w - 1);
 }
 
+// Whoever touches the virus falls ill, and so may anybody standing close. Some get over it and are safe for a while.
+static void catchIt(Sand *s, Folk *p) {
+    if (p->sick || p->immune) return;
+    p->sick = 600; char n[24]; if (quietFor(s, NEWS_TOWN, 1800)) tell(s, NEWS_TOWN, p->clan, "%s of the %s has caught the virus", nameOf(p), clanName(&s->clans[p->clan], n));
+}
+static bool illness(Sand *s, Folk *p, int x, int y) {   // false = did not make it
+    if (p->immune) { p->immune--; return true; }
+    if (!p->sick) {
+        if (p->inside || (s->tick + (uint32_t)p->id) % 8) return true;
+        for (int dy = -1; dy < 5; dy++) for (int dx = -1; dx <= 1; dx++) if (y - dy >= 1 && s->cells[(y - dy) * s->stride + x + dx].type == M_VIRUS) { catchIt(s, p); return true; }
+        return true;
+    }
+    if (!--p->sick) { p->immune = 7200; return true; }
+    p->hp -= .18f + (float)((uint32_t)p->id * 37 % 8) * .03f;
+    if (!p->inside && (s->tick + (uint32_t)p->id) % 20 == 0) for (int k = 0; k < s->nfolk; k++) { Folk *q = &s->folk[k]; if (q != p && !q->inside && fabsf(q->x - p->x) < 5 && fabsf(q->y - p->y) < 5 && chance(s, 200)) catchIt(s, q); }
+    if (p->hp > 0) return true;
+    p->by = 0; if (!p->inside) for (int dy = 0; dy < 5; dy++) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx, yy = y - dy; if (xx < 1 || yy < 1 || xx > s->w) continue; int i = yy * s->stride + xx; if (s->cells[i].type == M_EMPTY) put(s, i, M_VIRUS); }     // and the virus goes on
+    return false;
+}
 static bool stepFolk(Sand *s, Folk *p, bool upright) {
     if (++p->age >= p->span) return false;
     if (p->reload) p->reload--; if (p->swing) p->swing--; if (p->hurt && !--p->hurt) p->by = 0;       // whatever kills them now, that blow did not
     if (p->rage) p->rage--; if (p->sad) p->sad--;
     if ((s->tick + (uint32_t)p->id * 7) % 32 == 0) mind(s, p);
     int x = (int)p->x, y = (int)p->y; const int st = s->stride;
+    if (!illness(s, p, x, y)) return false;
     if (p->inside) {
         const Lot *b = p->lot && p->lot <= s->nlots ? &s->lots[p->lot - 1] : NULL;
-        if (--p->timer <= 0 || !b || !homes(b) || !upright) { p->inside = 0; p->job = IDLE; p->timer = 60; }
+        if (--p->timer <= 0 || !b || !homes(b) || !upright) { comeOut(s, p); p->job = IDLE; p->timer = 8; }
         if (p->hp < 100) p->hp += .1f;
         return p->hp > 0;
     }
@@ -585,8 +616,9 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     for (int k = 0; k < 6; k += 2) {
         if (y - k < 1) break;
         int i = (y - k) * st + x, t = s->cells[i].type; float T = s->temp[i];
-        if (deadly(t)) p->hp -= t == M_ACID || t == M_CRYO ? 2 : 6;
-        else if (t == M_FIRE || (MAT[t].fuel && s->cells[i].aux)) p->hp -= 1;
+        if (deadly(t)) p->hp -= t == M_VIRUS ? .3f : t == M_ACID || t == M_CRYO ? 2 : 6;
+        else if (t == M_VAPOR) p->hp -= .4f;
+        else if (fiery(t) || (MAT[t].fuel && s->cells[i].aux)) p->hp -= 1;
         else if (T > 160 || T < -80) p->hp -= .7f;
     }
     if (y > 5 && cls(s, (y - 4) * st + x) == LIQUID) p->hp -= .25f;
@@ -602,6 +634,8 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
         if (b->kind == T_HOLE) { if (d < 6) { p->eaten = true; return false; } float a = 12 / (d + 12); p->vx = p->vx * .93f + (dx - dy * .3f) / d * a; p->vy = p->vy * .93f + (dy + dx * .3f) / d * a; }
         else { float in = fminf((d - 14 - (float)(p->look & 31)) * .05f, 1.5f); p->vx += ((-dy * 2 + dx * in) / d - p->vx) * .15f; p->vy += ((dx * 2 + dy * in) / d - p->vy) * .15f; }
     }
+    if (held || !upright || p->air) p->veil = 0;
+    else if (p->veil && p->job != ENTER) { holdDoor(s, x); p->veil--; return true; }        // on the way out, or had second thoughts
     if (!upright && !held) p->air = true;
     if (p->air) {                                       // tumbling through the air
         if (!held) { p->vx += (float)DX[upright ? 0 : s->g] * .12f; p->vy += (float)DY[upright ? 0 : s->g] * .12f; }
@@ -675,8 +709,15 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     }
     case HOME:
         if (!p->lot || --p->timer <= 0) { p->job = IDLE; p->timer = 60; break; }
-        if (abs(away) > 1) { advance(s, p, dir, v * (c->enemy >= 0 ? 1.3f : .7f)); break; }
-        p->job = INSIDE; p->inside = 1; p->timer = (int16_t)(s->outside > s->w / 8 ? 1200 + (int)(rnd(s) >> 8) % 2400 : 400 + (int)(rnd(s) >> 8) % 900); break;
+        if (abs(away) > 4) { advance(s, p, dir, v * (c->enemy >= 0 ? 1.3f : .7f)); break; }
+        p->job = ENTER; p->timer = 160; break;          // stop beside the door, so that it can be seen to open
+    case ENTER:
+        if (!p->lot || --p->timer <= 0 || abs(away) > 6) { p->job = IDLE; p->timer = 60; break; }
+        if (away) p->face = (int8_t)dir;
+        if (!holdDoor(s, p->tx)) break;
+        if (away) { advance(s, p, dir, v * (c->enemy >= 0 ? 1 : .5f)); break; }
+        if (++p->veil < VEIL) break;
+        p->veil = 0; p->job = INSIDE; p->inside = 1; p->timer = (int16_t)(s->outside > s->w / 8 ? 1200 + (int)(rnd(s) >> 8) % 2400 : 400 + (int)(rnd(s) >> 8) % 900); break;
     case TRADE:
         if (--p->timer <= 0) { p->job = IDLE; p->timer = 60; break; }
         if (abs(away) > 0) { advance(s, p, dir, v); break; }
@@ -715,6 +756,7 @@ static void births(Sand *s) {
         else if (!s->nlots || b->clan != q || !homes(b)) continue;
         else { x = doorOf(b); y = b->base; }
         Folk *p = addFolk(s, x, y, q, 0);
+        if (p && c->homes >= 3) p->veil = VEIL + DOOR_OPEN;            // and comes out to see the world
         if (p) { s->ev.born++; puff(s, (float)x, (float)y - 9, HEART); if (c->pop % 25 == 0 && quietFor(s, NEWS_TOWN, 1800)) tell(s, NEWS_TOWN, q, "Little %s is born. The %s are now %d", nameOf(p), clanName(c, n), c->pop); }
     }
 }
@@ -727,6 +769,7 @@ static void stepTown(Sand *s) {
         die(s, p, !p->eaten); s->folk[k] = s->folk[--s->nfolk];
     }
     if (s->nshots) stepShots(s);
+    stepDoors(s);
     if (upright && s->nfolk) {
         lookUp(s);
         if (s->tick % 5 == 0) for (int k = 0; k < SAND_CLANS; k++) { s->whose = (s->whose + 1) % SAND_CLANS; if (s->clans[s->whose].pop) { assign(s, s->whose); break; } }
@@ -775,7 +818,7 @@ int sand_clans(const Sand *s, SandClan *out, int max) {
 }
 int sand_person_near(const Sand *s, int x, int y, int reach) {
     int best = 0; float near = (float)reach + .5f;
-    for (int k = 0; k < s->nfolk; k++) { const Folk *p = &s->folk[k]; if (p->inside) continue; float dx = p->x - 1.5f - (float)x, dy = p->y - 4.5f - (float)y, d = sqrtf(dx * dx + dy * dy); if (d < near) { near = d; best = p->id; } }
+    for (int k = 0; k < s->nfolk; k++) { const Folk *p = &s->folk[k]; if (p->inside || p->veil > VEIL) continue; float dx = p->x - 1.5f - (float)x, dy = p->y - 4.5f - (float)y, d = sqrtf(dx * dx + dy * dy); if (d < near) { near = d; best = p->id; } }
     return best;
 }
 static void matName(char *out, int t) { snprintf(out, 16, "%s", MAT[t].name); for (char *c = out; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32; }
@@ -790,6 +833,7 @@ bool sand_person(const Sand *s, int id, SandPerson *o) {
     snprintf(o->mood, sizeof o->mood, "%s", p->rest > 40 ? "Dizzy" : p->job == FLEE ? "Terrified" : p->rage || p->anger > 85 ? "Furious" : p->sad > 100 ? "Grieving" : p->anger > 60 ? "Angry" : p->anger > 32 ? "Grumpy" : c->party ? "Overjoyed" : p->job == ACT && p->act == TALK && p->foe == p->mate && p->mate ? "In love" : p->mate || p->age < GROWN ? "Happy" : "Content");
     if (p->rest) snprintf(d, n, p->rest > 40 ? "Knocked out" : "Getting up");
     else if (p->air) snprintf(d, n, "Flying through the air");
+    else if (p->sick) snprintf(d, n, "Down with the virus");
     else if (p->warrior && p->job != FLEE) { if (foe) snprintf(d, n, "%s %s with a %s", shoots(s, p) ? "Shooting at" : "Fighting", foe, shoots(s, p) && c->age < AGE_CITY ? "bow" : WEAPON[c->age].name); else if (c->enemy >= 0 && s->lotOf[(int)p->x] && s->lots[s->lotOf[(int)p->x] - 1].clan == c->enemy) snprintf(d, n, "Raiding the enemy's town"); else snprintf(d, n, c->attacker || c->warTime >= 2400 ? "Marching to war" : "Guarding the town"); }
     else switch (p->job) {
     case FETCH: snprintf(d, n, "Off to fetch material"); break;
@@ -797,6 +841,7 @@ bool sand_person(const Sand *s, int id, SandPerson *o) {
     case HAUL: matName(m, p->load); snprintf(d, n, "Carrying %d %s to the site", p->count, m); break;
     case BUILD: { static const char *const W[AGE_COUNT] = {"Pitching a tent", "Building a hut", "Building a house", "Building an apartment block", "Building a tower", "Building a skyscraper"}; snprintf(d, n, "%s", W[p->lot && p->lot <= s->nlots ? s->lots[p->lot - 1].stage : 0]); break; }
     case HOME: snprintf(d, n, c->enemy >= 0 ? "Running for shelter" : "Walking home"); break;
+    case ENTER: snprintf(d, n, "Going inside"); break;
     case INSIDE: snprintf(d, n, c->enemy >= 0 ? "Sheltering at home" : "At home"); break;
     case FLEE: snprintf(d, n, "Running away"); break;
     case TRADE: snprintf(d, n, "Off to trade for material"); break;

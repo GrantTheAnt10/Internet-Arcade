@@ -15,6 +15,8 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var undo: [Data] = [], pendingImport: URL?
     private var paused = false, thermal = false, gravity: Int32 = 0, won = false
     private var peaceful = UserDefaults.standard.bool(forKey: "peaceful")
+    /// How thickly the brush pours: 0 a sprinkle, 1 normal, 2 solid.
+    private var flow = UserDefaults.standard.object(forKey: "flow") as? Int ?? 1
     private var tilt = UserDefaults.standard.object(forKey: "tilt") as? Bool ?? true
 
     // Time. Fingers live on a steady 60 ticks a second; the world is owed steps at whatever speed the slider says.
@@ -97,7 +99,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if let url = pendingImport { pendingImport = nil; importScene(from: url) }
     }
     /// Every new sandbox comes through here, whether from the menu, a file or undo.
-    private func install(_ w: World) { sand_set_gravity(w.sim, gravity); sand_set_peaceful(w.sim, peaceful); sandbox = w; freshView() }
+    private func install(_ w: World) { sand_set_gravity(w.sim, gravity); sand_set_peaceful(w.sim, peaceful); sand_set_flow(w.sim, Int32(flow)); sandbox = w; freshView() }
     /// The world on screen is another one now.
     private func freshView() { camera = Camera(); grip = fingers.isEmpty ? .none : .spent; stopWatching(); news.clear(); statusTicks = 0; owed = 0 }
     /// Puts a snapshot in the sandbox, at the size it was taken if that is a sensible one.
@@ -322,15 +324,21 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         func wars() -> (title: String, icon: String) { peaceful ? ("Wars are off", "heart.fill") : ("Wars are on", "shield.fill") }
         let switches = [CardView.Row(title: sound().title, icon: sound().icon, half: true, toggle: { Feedback.muted.toggle(); return sound() }),
                         CardView.Row(title: wars().title, icon: wars().icon, half: true, toggle: { [weak self] in self?.togglePeace(); return wars() })]
+        func pour() -> (title: String, icon: String) { [("Pour a sprinkle", "drop"), ("Pour normally", "drop.fill"), ("Pour it solid", "square.fill")][flow] }
+        let pouring = CardView.Row(title: pour().title, icon: pour().icon, toggle: { [weak self] in self?.nextFlow(); return pour() })
         let sizes = WorldSize.allCases.map { size -> CardView.Choice in
             let grid = size.grid(in: canvas.bounds.size)
             return CardView.Choice(title: size.name, picture: { WorldSize.picture(size, $0) }, chosen: sandbox.map { grid == ($0.width, $0.height) } ?? false) { [weak self] in self?.resize(to: size) }
         }
-        CardView(title: "Grainfall", tiles: tiles, choices: level == nil ? sizes : [], caption: "World size, and how big the grains look", rows: (level == nil ? scenes : []) + switches).show(in: view)
+        CardView(title: "Grainfall", tiles: tiles, choices: level == nil ? sizes : [], caption: "World size, and how big the grains look", rows: (level == nil ? scenes + [pouring] : []) + switches).show(in: view)
     }
     private func togglePeace() {
         peaceful.toggle(); UserDefaults.standard.set(peaceful, forKey: "peaceful")
         for w in [sandbox, puzzle].compactMap({ $0 }) { sand_set_peaceful(w.sim, peaceful) }
+    }
+    private func nextFlow() {
+        flow = (flow + 1) % 3; UserDefaults.standard.set(flow, forKey: "flow")
+        if let w = sandbox { sand_set_flow(w.sim, Int32(flow)) }
     }
     private func resize(to size: WorldSize, anyway: Bool = false) {
         guard let old = sandbox else { return }

@@ -18,7 +18,9 @@
 #define RUIN SAND_CLANS     // owner of a lot nobody lives on
 
 enum { P_NONE, P_WALL, P_ROOF, P_GLASS, P_DOOR, P_FOOT, P_CLOTH, P_TRIM };      // low 3 bits of a plan byte; the rest numbers the window
-enum { IDLE, FETCH, DIG, HAUL, BUILD, HOME, INSIDE, FLEE, MOVE, FIGHT, MARCH, ACT, TRADE };
+enum { IDLE, FETCH, DIG, HAUL, BUILD, HOME, INSIDE, FLEE, MOVE, FIGHT, MARCH, ACT, TRADE, ENTER };
+#define DOOR_OPEN 16        // ticks a door takes to open
+#define VEIL 14             // ticks it takes to step through it
 enum { DANCE, MOURN, WAVE, TALK, PLAY, SIT, GAZE, YIELD, ACTS };
 enum { HOTHEAD, BRAVE, COWARD, KIND, LAZY, DILIGENT, BUILDER, JOKER, TRAITS };
 enum { HEART, GHOST, ANGER, STAR, NOTE, SPEECH, TEAR, SPARK, RING, SKULL };
@@ -28,6 +30,7 @@ static const char *clanName(const Clan *c, char *out);
 static const char *nameOf(const Folk *p);
 static Folk *someone(Sand *s, int clan);
 static void celebrate(Sand *s, int clan, int ticks);
+static void comeOut(Sand *s, Folk *p);
 
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -98,7 +101,7 @@ static inline bool openType(int t) { return MAT[t].cls == NONE || MAT[t].cls == 
 static inline bool solidPlan(int p) { return p == P_WALL || p == P_ROOF || p == P_CLOTH || p == P_TRIM; }
 static inline bool fits(int plan, int t) {
     switch (plan & 7) {
-    case P_WALL: case P_ROOF: case P_CLOTH: case P_TRIM: return MAT[t].cls == STATIC;
+    case P_WALL: case P_ROOF: case P_CLOTH: case P_TRIM: return MAT[t].cls == STATIC && t != M_VIRUS;
     case P_GLASS: return t == M_GLASS || t == M_ICE;
     case P_FOOT: return MAT[t].cls == STATIC || MAT[t].cls == POWDER;
     case P_DOOR: return openType(t);
@@ -115,18 +118,19 @@ static inline bool firm(const Sand *s, int x, int y) {
 }
 
 /* ---------- materials ---------- */
-static int blockOf(int aux) { return aux < M_EDGE && MAT[aux].cls == POWDER ? aux : M_SAND; }
+static int blockOf(int aux) { return aux < M_COUNT && MAT[aux].cls == POWDER ? aux : M_SAND; }
 static int rawOf(const Cell *c) {       // what a cell is once it is in somebody's hands, 0 = cannot be carried
     switch (c->type) {
     case M_SAND: case M_STONE: case M_BRICK: case M_GUNPOWDER: case M_ICE: case M_SNOW: case M_WOOD: case M_COAL:
-    case M_METAL: case M_GLASS: case M_SALT: case M_ASH: case M_TNT: case M_GRAVEL: return c->type;
-    case M_PLANT: case M_FUSE: return M_WOOD;
+    case M_METAL: case M_GLASS: case M_SALT: case M_ASH: case M_TNT: case M_GRAVEL:
+    case M_MAHOGANY: case M_BIRCH: case M_SAWDUST: case M_SOIL: case M_CEMENT: return c->type;
+    case M_PLANT: case M_FUSE: case M_BAMBOO: return M_WOOD;
     case M_BLOCK: return blockOf(c->aux);
     }
     return 0;
 }
 static bool glassy(int raw) { return raw == M_GLASS || raw == M_SAND || raw == M_ICE || raw == M_SNOW; }
-static bool deadly(int t) { return t == M_LAVA || t == M_MOLTEN_GLASS || t == M_MOLTEN_METAL || t == M_ACID || t == M_CRYO; }
+static bool deadly(int t) { return t == M_LAVA || t == M_MOLTEN_GLASS || t == M_MOLTEN_METAL || t == M_ACID || t == M_CRYO || t == M_VIRUS; }
 
 static bool ripe(const Sand *s, int x, int y) {         // free for the taking
     if (x < 1 || y < 1 || x > s->w || y > s->h) return false;
@@ -401,7 +405,7 @@ static void assign(Sand *s, int who) {
             for (int x = bestX - 2; x <= bestX + 2; x++) if (x >= s->lo && x <= s->hi) s->pickCost[x] += 12;
             p->pane = pane;
         }
-        p->inside = 0; p->lot = (uint8_t)(list[bestK] + 1);
+        comeOut(s, p); p->lot = (uint8_t)(list[bestK] + 1);
         if (p->count) { p->job = HAUL; p->tx = (int16_t)(s->lots[list[bestK]].x + 2 + (int)(rnd(s) >> 8) % (LOT - 4)); }
         else { p->job = FETCH; p->tx = (int16_t)bestX; p->ty = s->pickY[bestX]; aloft += s->street[bestX] - p->ty > 40; }
         p->timer = (int16_t)(300 + abs(p->tx - px) * 5); given++;
