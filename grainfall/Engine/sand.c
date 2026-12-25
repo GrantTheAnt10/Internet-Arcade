@@ -1,4 +1,6 @@
 #include "sand.h"
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -11,7 +13,10 @@
 #define MAX_BOLT 512
 #define MAX_FOLK 300
 #define MAX_LOTS 40
-#define MAX_PUFFS 48
+#define MAX_PUFFS 220
+#define MAX_SHOTS 64
+#define MAX_GRAVES 14
+#define MAX_NEWS 16
 #define ROOM 20.0f          // resting temperature
 #ifndef LAVA_MASS
 #define LAVA_MASS 4.0f      // how many times more heat lava holds than anything else, so it stays molten long enough to flow
@@ -22,23 +27,35 @@ typedef struct { float x, y, vx, vy, temp; Cell c; } Debris;
 typedef struct { int x, y; float r; } Boom;
 typedef struct { int kind, life; float x, y, v; } Ent;
 typedef struct { int x0, y0, x1, y1; } Rect;
-typedef struct {                    // a person; see town.inc
-    float x, y, vx, vy, hp;         // feet
+typedef struct {                    // a person; see people.inc
+    float x, y, vx, vy, hp, anger;  // x, y: feet
     int16_t tx, ty, timer, foot;    // column and row being worked on, time left for it, row the ladder stands on
-    uint16_t age;
-    uint8_t job, load, count, lot;  // what they are doing, what is in their hands, whose building (number + 1)
-    uint8_t look, rest, stroll, inside;
+    int age, span, id, foe, mate, by;       // ticks lived, ticks to live, then ids: opponent, partner, who struck last
+    uint16_t kills, rage, sad;      // the last two run down by themselves
+    uint8_t job, act, load, count, lot;     // what they are doing, what is in their hands, whose building (number + 1)
+    uint8_t clan, name, trait, look, rest, stroll, inside, swing, hurt, reload;
     int8_t face;
-    bool air, climb, ladder, pane, eaten;
+    bool air, climb, ladder, pane, eaten, warrior;
 } Folk;
 typedef struct {                    // a building and its strip of land
     int16_t x, base, top;           // first column, ground floor row, highest planned row
-    int16_t low, lowGlass, hookX, hook, adrift;
-    int walls, glass, have;         // cells missing, cells standing
-    uint8_t floors, look, theme;    // floors 0 = a house
+    int16_t low, lowGlass, hookX, hook, adrift, gap;
+    int walls, glass, have, want;   // cells missing, cells standing, cells in the plan
+    uint8_t clan, stage, floors, up, keep, look, theme;     // stage: the age it is built for; up: floors standing; keep: homes it offered before
     bool done;
 } Lot;
-typedef struct { float x, y; int kind, life; } Puff;
+typedef struct {
+    bool used, attacker;
+    uint8_t first, second, age; int8_t enemy;
+    int mood, time, extra;          // time: ticks of peaceful progress, extra: floors added since the last age
+    int pop, adults, homes, lots, kills, leader, homeX;     // the first four are recounted by countClans()
+    int warTime, start, razed, lull;                        // of the war going on: ticks, adults at the outset, damage taken, ticks without a defender
+    int party, nap, turn, hungry, split, calm;
+    int poor; bool bare;            // ticks without anything to build with, and whether that is so right now
+} Clan;
+typedef struct { float x, y, vx, vy; int kind, life; uint32_t color; } Puff;
+typedef struct { float x, y, vx, vy, dmg; int life, from; uint8_t kind, clan; } Shot;
+typedef struct { int16_t x, y; int life; uint8_t clan; } Grave;
 
 enum { NONE, POWDER, LIQUID, GASEOUS, STATIC };
 enum { ACIDPROOF = 1, CONDUCTS = 2, EXPLOSIVE = 4 };
@@ -108,10 +125,12 @@ struct Sand {
     int bolt[MAX_BOLT], nbolt, boltLife;
     float shake, flash; SandEvents ev;
     float *glowA, *glowB; int gw, gh;
-    uint8_t *plan, *lotOf, *wet, *shun;     // blueprint per cell, then per column: lot number + 1, deep water, bad luck there lately
-    int16_t *street, *above, *dig, *level0, *near, *pickY, *pickCost; uint16_t *claims; int lo, hi, folkX;
+    uint8_t *plan, *lotOf, *wet, *shun, *owner;     // blueprint per cell, then per column: lot number + 1, deep water, bad luck there lately, clan + 1 whose land it is
+    int16_t *street, *above, *dig, *level0, *near, *pickY, *pickCost; uint16_t *claims; int lo, hi, sweep, desperate;
     Folk folk[MAX_FOLK]; int nfolk; Lot lots[MAX_LOTS]; int nlots; Puff puffs[MAX_PUFFS]; int npuffs;
-    int era, turn, mood, cheer;
+    Clan clans[SAND_CLANS]; float tension[SAND_CLANS][SAND_CLANS]; int truce[SAND_CLANS][SAND_CLANS]; uint8_t cause[SAND_CLANS][SAND_CLANS]; int whose, nextId, outside;
+    Shot shots[MAX_SHOTS]; int nshots; Grave graves[MAX_GRAVES]; int ngraves;
+    SandNews news[MAX_NEWS]; int nnews; uint32_t lastSmall[5]; bool peaceful;
     uint32_t *sky;
     int level, left[LEVEL_TOOLS], winTicks; float progress; int levelBase;
 };
@@ -194,7 +213,7 @@ Sand *sand_create(int w, int h, uint32_t seed) {
     s->gw = (w + 3) / 4; s->gh = (h + 3) / 4;
     s->glowA = calloc((size_t)(s->gw * s->gh * 3), 4); s->glowB = calloc((size_t)(s->gw * s->gh * 3), 4);
     s->plan = calloc(n, 1); s->sky = calloc((size_t)(w * h), 4);
-    size_t c2 = (size_t)s->stride; s->lotOf = calloc(c2 * 3, 1); s->wet = s->lotOf + c2; s->shun = s->wet + c2;
+    size_t c2 = (size_t)s->stride; s->lotOf = calloc(c2 * 4, 1); s->wet = s->lotOf + c2; s->shun = s->wet + c2; s->owner = s->shun + c2;
     s->street = calloc(c2 * 8, 2); s->above = s->street + c2; s->dig = s->above + c2; s->level0 = s->dig + c2; s->near = s->level0 + c2; s->pickY = s->near + c2; s->pickCost = s->pickY + c2; s->claims = (uint16_t *)(s->pickCost + c2);
     makeSky(s);
     s->rng = seed ? seed : 1; s->level = -1;
@@ -238,7 +257,8 @@ static void makeSky(Sand *s) {                          // dusk, with stars in t
 /* ---------- blasts ---------- */
 static void blastFolk(Sand *s, Boom b);
 static void eraseFolk(Sand *s, int x, int y, int r);
-static bool addFolk(Sand *s, int x, int y, int age);
+static bool dropFolk(Sand *s, int x, int y);
+static void moodTool(Sand *s, int x, int y, bool rage);
 static int blockOf(int aux);
 static void queueBoom(Sand *s, int i, float r) {
     if (s->nbooms < MAX_BOOMS) s->booms[s->nbooms++] = (Boom){i % s->stride, i / s->stride, r};
@@ -349,7 +369,8 @@ int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
     if (tool >= T_LIGHTNING) {
         if (!inside(s, x1, y1) || !levelAllows(s, x1, y1)) return 0;
         if (tool == T_LIGHTNING) lightning(s, x1, y1);
-        else if (tool == T_FOLK) return addFolk(s, x1 + 1, y1 + 1, 1 << 14);
+        else if (tool == T_FOLK) return dropFolk(s, x1 + 1, y1 + 1);
+        else if (tool == T_RAGE || tool == T_PEACE) { moodTool(s, x1 + 1, y1 + 1, tool == T_RAGE); if (slot >= 0) s->left[slot]--; return 1; }
         else if (s->nents < MAX_ENTS) s->ents[s->nents++] = (Ent){tool, tool == T_HOLE ? 420 : tool == T_VORTEX ? 480 : 240, (float)x1 + 1.5f, (float)y1 + 1.5f, 0};
         else return 0;
         if (slot >= 0) s->left[slot]--;
@@ -668,6 +689,7 @@ static void stepEnts(Sand *s) {
 
 static void stepLevel(Sand *s);
 static void stepTown(Sand *s);
+static int alive(const Sand *s);
 
 void sand_step(Sand *s) {
     s->tick++;
@@ -710,7 +732,7 @@ void sand_step(Sand *s) {
         for (int k = run; k < n && s->nbooms < MAX_BOOMS; k++) s->booms[s->nbooms++] = now[k];
     }
     if (s->ndebris) stepDebris(s);
-    if (s->nfolk || s->nlots) stepTown(s);
+    if (s->nfolk || s->nlots || s->npuffs || s->ngraves || alive(s)) stepTown(s);
     if (s->boltLife) s->boltLife--;
     s->shake *= .92f; s->flash *= .88f;
     if (s->shake < .01f) s->shake = 0;
@@ -854,6 +876,9 @@ static void outline(Sand *s, uint32_t *px, Rect r, uint32_t col, int phase) {
 }
 static bool levelRects(const Sand *s, Rect *paint, Rect *goal);
 #include "town.inc"
+#include "people.inc"
+#include "townsave.inc"
+#include "folkart.inc"
 
 void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
     drawInit();
@@ -873,11 +898,11 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
                 v = rgb((int)(v & 255) + e, (int)(v >> 8 & 255) + e * 2 / 5, (int)(v >> 16 & 255) + e / 10); q[0] += (float)e * .035f; q[1] += (float)e * .012f;
             } else if (c[x].aux && (MAT[t].flags & CONDUCTS)) { v = rgb(170, 215, 255); q[0] += 3; q[1] += 6; q[2] += 11; }
             else if (t == M_ACID) q[1] += 1.5f;
-            if (plan && plan[x]) { v = planColor(s, at(s, x, y), x + 1, y + 1, t, v); if ((plan[x] & 7) == P_GLASS && (v & 255) == 255) { q[0] += 1.1f; q[1] += .7f; q[2] += .2f; } }
+            if (plan && plan[x]) { v = planColor(s, at(s, x, y), x + 1, y + 1, t, v); if ((plan[x] & 7) == P_GLASS && (v & 255) == 255) { q[0] += 1.1f; q[1] += .7f; q[2] += .2f; } else if ((plan[x] & 7) == P_TRIM) { q[0] += (float)(v & 255) * .008f; q[1] += (float)(v >> 8 & 255) * .008f; q[2] += (float)(v >> 16 & 255) * .008f; } }
             o[x] = v;
         }
     }
-    if (s->nfolk || s->nlots) drawTown(s, px, thermal);
+    if (s->nfolk || s->nlots || s->npuffs || s->ngraves) drawTown(s, px, thermal);
     for (int k = 0; k < s->ndebris; k++) {
         const Debris *p = &s->debris[k]; int x = (int)p->x - 1, y = (int)p->y - 1; if (!inside(s, x, y)) continue;
         if (thermal) { px[y * w + x] = thermalLut[thermalIndex(p->temp)]; continue; }
@@ -939,6 +964,14 @@ void sand_swatch(int tool, uint32_t *px, int n) {
             static const char *ART[16] = {"................", "...bbbbbbbb.....", "...bbwbbbbb.....", "...bbbbbbbb.....", "...s.yyyy.s.....", "...syyyyyys.....", "...syyyyyyyy....", "...c.ssss.c.....", "...c.skks.c.....", "...ccssssccc....", "....cccccc......", ".....cccc.......", ".....cccc.......", ".....pppp.......", ".....p..p.......", "....pp..pp......"};
             char c = ART[y * 16 / n][x * 16 / n];
             v = c == 'b' ? rgb(206, 74, 56) : c == 'w' ? rgb(232, 120, 96) : c == 'y' ? rgb(255, 206, 40) : c == 's' ? rgb(255, 214, 176) : c == 'k' ? rgb(40, 36, 48) : c == 'c' ? rgb(70, 150, 255) : c == 'p' ? rgb(50, 58, 104) : rgb(44, 78 + y * 40 / n, 84 + y * 20 / n);
+        } else if (tool == T_RAGE) {        // a face about to boil over
+            static const char *ART[16] = {"..w..........w..", ".w.w...ww...w.w.", "..w...w..w...w..", "......ww.w......", "....rrrrrrrr....", "...rrrrrrrrrr...", "..rkkrrrrrrkkr..", "..rrkkkrrkkkrr..", "..rrwkkrrkkwrr..", "..rrrwwrrwwrrr..", "..orrrrrrrrrro..", "..orrkkkkkkrro..", "..orkwwkkwwkro..", "...orkkkkkkro...", "....oorrrroo....", "......oooo......"};
+            char c = ART[y * 16 / n][x * 16 / n];
+            v = c == 'r' ? rgb(240, 66, 48) : c == 'o' ? rgb(178, 34, 40) : c == 'k' ? rgb(46, 10, 20) : c == 'w' ? rgb(255, 240, 226) : rgb(74 + y * 40 / n, 18, 28);
+        } else if (tool == T_PEACE) {       // a dove with an olive twig
+            static const char *ART[16] = {"................", ".......ww.......", "......wwww......", "......wwwww.....", "..www..wwwww....", ".wkwww.wwwwww...", "ogwwwwwwwwwww...", "g..wwwwwwwwwww..", "gg..wwwwwwwwwws.", ".g...wwwwwwwsww.", "......wwwwwssww.", ".......sssss.ws.", ".........o......", "........oo......", "................", "................"};
+            char c = ART[y * 16 / n][x * 16 / n];
+            v = c == 'w' ? rgb(250, 252, 255) : c == 's' ? rgb(186, 206, 236) : c == 'k' ? rgb(30, 40, 70) : c == 'o' ? rgb(255, 170, 60) : c == 'g' ? rgb(96, 214, 110) : rgb(46, 120 + y * 30 / n, 190 + y * 40 / n);
         } else if (tool == T_LIGHTNING) {
             float fy = (float)y / (float)n, cx = fy < .5f ? .66f - fy * .6f : .72f - (fy - .5f) * .8f, d = fabsf((float)x / (float)n - cx);
             v = d < .07f ? rgb(255, 255, 255) : d < .16f ? rgb(110, 170, 255) : rgb(20, 24, 52);
@@ -947,7 +980,7 @@ void sand_swatch(int tool, uint32_t *px, int n) {
     }
 }
 const char *sand_name(int tool) {
-    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; }
+    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; case T_RAGE: return "Rage"; case T_PEACE: return "Peace"; }
     return tool >= 0 && tool < M_COUNT ? MAT[tool].name : "";
 }
 

@@ -24,6 +24,17 @@ final class World {
         }
     }
 
+    /// The size a snapshot was taken at, if it is one this app would make. Files come from anywhere, so nothing is taken on trust.
+    static func size(of data: Data) -> (w: Int, h: Int)? {
+        guard data.count > 8 else { return nil }
+        let b = [UInt8](data.prefix(8)), w = Int(b[4]) | Int(b[5]) << 8, h = Int(b[6]) | Int(b[7]) << 8
+        guard min(w, h) >= 64, max(w, h) <= 1200, w * h <= 260_000, max(w, h) <= 5 * min(w, h), data.count >= 8 + w * h * 5 else { return nil }
+        return (w, h)
+    }
+    /// How much there is in it, to notice when something got cut off.
+    private var filled: Int { width * height - Int(sand_count(sim, Int32(M_EMPTY))) }
+    func isMissing(partOf old: World) -> Bool { filled < old.filled || sand_town(sim).people < sand_town(old.sim).people }
+
     /// `bottom` keeps only that many rows from the ground up, where things usually are.
     func image(bottom: Int? = nil) -> UIImage? {
         var pixels = [UInt32](repeating: 0, count: width * height)

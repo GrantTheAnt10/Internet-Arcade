@@ -1,8 +1,18 @@
 import MetalKit
 
-/// Uploads the simulation's pixels and draws them as one textured quad.
+/// The flash of an explosion only fades in the world as time passes. This one also fades on the clock, so slow motion and pause do not leave the screen white.
+struct Flash {
+    private var shown: Float = 0, last: Float = 0, time = 0.0
+    mutating func show(_ now: Float, at t: Double) -> Float {
+        shown = now > last ? max(shown, now) : shown * Float(pow(0.88, max(0, t - time) * 60))
+        last = now; time = t
+        return min(shown, now)
+    }
+}
+
+/// Uploads the simulation's pixels and draws the part the camera sees.
 @MainActor final class Renderer {
-    private struct Uniforms { var shake: SIMD2<Float>; var texels: SIMD2<Float>; var flash: Float; var pixelsPerCell: Float }
+    private struct Uniforms { var window: SIMD4<Float>; var texels: SIMD2<Float>; var flash: Float; var pixelsPerCell: Float }
     private static let inFlight = 3
 
     private let queue: MTLCommandQueue
@@ -10,7 +20,7 @@ import MetalKit
     private let device: MTLDevice
     private let slots = DispatchSemaphore(value: inFlight)
     private var cells: [MTLTexture] = [], glows: [MTLTexture] = []
-    private var pixels: [UInt32] = [], glow: [UInt32] = []
+    private var pixels: [UInt32] = [], glow: [UInt32] = [], flash = Flash()
     private var size = (w: 0, h: 0, gw: 0, gh: 0), frame = 0
 
     init?(view: MTKView) {
@@ -40,14 +50,8 @@ import MetalKit
         cells = make(size.w, size.h); glows = make(gw, gh)
     }
 
-    /// Where the grid lands in the view, in points.
-    static func fit(_ world: World, in bounds: CGSize) -> CGRect {
-        let s = min(bounds.width / CGFloat(world.width), bounds.height / CGFloat(world.height))
-        let w = CGFloat(world.width) * s, h = CGFloat(world.height) * s
-        return CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
-    }
-
-    func draw(_ world: World, in view: MTKView, thermal: Bool) {
+    /// `rattle` (0 to 1) tames the shaking when time is slow or stopped, since it only fades as time passes.
+    func draw(_ world: World, in view: MTKView, camera: Camera, thermal: Bool, rattle: Double) {
         resize(for: world)
         guard cells.count == Renderer.inFlight, glows.count == Renderer.inFlight, view.bounds.width > 0 else { return }
         slots.wait()
@@ -58,11 +62,13 @@ import MetalKit
         cells[frame].replace(region: MTLRegionMake2D(0, 0, size.w, size.h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: size.w * 4)
         glows[frame].replace(region: MTLRegionMake2D(0, 0, size.gw, size.gh), mipmapLevel: 0, withBytes: glow, bytesPerRow: size.gw * 4)
 
-        let scale = view.drawableSize.width / view.bounds.width, r = Renderer.fit(world, in: view.bounds.size)
-        let shake = sand_shake(world.sim) * 0.03
-        var u = Uniforms(shake: SIMD2(Float.random(in: -1 ... 1), Float.random(in: -1 ... 1)) * shake, texels: SIMD2(Float(size.w), Float(size.h)),
-                         flash: sand_flash(world.sim) * 0.8, pixelsPerCell: Float(r.width * scale) / Float(size.w))
-        encoder.setViewport(MTLViewport(originX: Double(r.minX * scale), originY: Double(r.minY * scale), width: Double(r.width * scale), height: Double(r.height * scale), znear: 0, zfar: 1))
+        // Only the visible piece is drawn: the viewport never leaves the target, and `window` says which part of the world is in it.
+        let scale = view.drawableSize.width / view.bounds.width, shake = CGFloat(sand_shake(world.sim)) * 0.015 * CGFloat(rattle)
+        let f = camera.frame(world, in: view.bounds.size).offsetBy(dx: CGFloat.random(in: -1 ... 1) * shake * min(view.bounds.width, view.bounds.height), dy: CGFloat.random(in: -1 ... 1) * shake * view.bounds.height)
+        let seen = f.intersection(view.bounds)
+        var u = Uniforms(window: SIMD4(Float((seen.minX - f.minX) / f.width), Float((seen.minY - f.minY) / f.height), Float(seen.width / f.width), Float(seen.height / f.height)),
+                         texels: SIMD2(Float(size.w), Float(size.h)), flash: flash.show(sand_flash(world.sim), at: CACurrentMediaTime()) * 0.8, pixelsPerCell: Float(f.width * scale) / Float(size.w))
+        encoder.setViewport(MTLViewport(originX: Double(seen.minX * scale), originY: Double(seen.minY * scale), width: Double(seen.width * scale), height: Double(seen.height * scale), znear: 0, zfar: 1))
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)

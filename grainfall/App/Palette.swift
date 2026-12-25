@@ -12,13 +12,15 @@ final class ToolButton: UIControl {
         if isSelected != oldValue { UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.5, initialSpringVelocity: 0, options: [.allowUserInteraction], animations: { self.picture.transform = self.isSelected ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity }, completion: nil) }
     } }
 
-    static func name(_ tool: Int) -> String { String(cString: sand_name(Int32(tool))) }
+    static func name(_ tool: Int) -> String { tool == Palette.inspect ? "Inspect" : String(cString: sand_name(Int32(tool))) }
 
     init(tool: Int) {
         self.tool = tool
         super.init(frame: .zero)
-        if tool == M_EMPTY {
-            picture.image = Theme.icon("eraser.fill", 22, fallback: "xmark"); picture.tintColor = Theme.color(0xFF8FA0)
+        if tool == M_EMPTY || tool == Palette.inspect {
+            let look = tool == Palette.inspect
+            picture.image = look ? Theme.icon("person.fill.viewfinder", 24, fallback: "magnifyingglass") : Theme.icon("eraser.fill", 22, fallback: "xmark")
+            picture.tintColor = look ? Theme.color(0x7FD4FF) : Theme.color(0xFF8FA0)
             picture.contentMode = .center; picture.backgroundColor = Theme.raised
         } else { picture.image = World.swatch(tool); picture.layer.magnificationFilter = .nearest }
         picture.layer.cornerRadius = 15; picture.layer.cornerCurve = .continuous; picture.clipsToBounds = true
@@ -42,21 +44,25 @@ private final class ToolScroll: UIScrollView {
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 }
 
-/// The panel under the world: brush size and switches, groups of tools, and the tools themselves in one long strip.
+/// The panel under the world: the flow of time, brush size and switches, groups of tools, and the tools themselves in one long strip.
 final class Palette: UIView, UIScrollViewDelegate {
+    /// Looking at people is a tool like any other to the player, but the engine never hears of it.
+    static let inspect = 100
     struct Group { let name: String, icon: String, tint: UInt32, tools: [Int] }
     static let groups = [
-        Group(name: "Build", icon: "house.fill", tint: 0xFFC24B, tools: [T_FOLK, M_SAND, M_BRICK, M_STONE, M_WOOD, M_METAL, M_GLASS, M_GRAVEL]),
+        Group(name: "Build", icon: "house.fill", tint: 0xFFC24B, tools: [T_FOLK, Palette.inspect, M_SAND, M_BRICK, M_STONE, M_WOOD, M_METAL, M_GLASS, M_GRAVEL]),
         Group(name: "Liquid", icon: "drop.fill", tint: 0x5AB4FF, tools: [M_WATER, M_LAVA, M_OIL, M_ACID, M_BRINE, M_MOLTEN_METAL, M_CRYO]),
         Group(name: "Nature", icon: "leaf.fill", tint: 0x6BDD84, tools: [M_FIRE, M_PLANT, M_ICE, M_SNOW, M_COAL, M_SALT, M_ASH, M_STEAM, M_GAS]),
         Group(name: "Boom", icon: "flame.fill", tint: 0xFF7A59, tools: [T_BOMB, T_NUKE, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO]),
-        Group(name: "Magic", icon: "sparkles", tint: 0xC08CFF, tools: [T_HOLE, T_VORTEX, T_LIGHTNING, M_CLONER, M_DRAIN]),
+        Group(name: "Magic", icon: "sparkles", tint: 0xC08CFF, tools: [T_RAGE, T_PEACE, T_HOLE, T_VORTEX, T_LIGHTNING, M_CLONER, M_DRAIN]),
     ]
-    static let height: CGFloat = 186
+    static let height: CGFloat = 218
     private static let cell = CGSize(width: 70, height: 86)
 
     private(set) var tool = M_SAND
-    let brush = BrushSlider()
+    let brush = BrushSlider(), time = TimeSlider()
+    /// Pause and step, beside the time slider.
+    var clock: [RoundButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; clock.forEach(addSubview); setNeedsLayout() } }
     var switches: [RoundButton] = [] { didSet { oldValue.forEach { $0.removeFromSuperview() }; switches.forEach(addSubview); setNeedsLayout() } }
     private let scroll = ToolScroll()
     private var eraser: ToolButton?, buttons: [ToolButton] = [], tabs: [UIButton] = [], starts: [CGFloat] = [], current = -1
@@ -66,7 +72,7 @@ final class Palette: UIView, UIScrollViewDelegate {
         backgroundColor = Theme.panel; layer.cornerRadius = 26; layer.cornerCurve = .continuous; layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         layer.borderWidth = 1; layer.borderColor = Theme.line.cgColor
         scroll.showsHorizontalScrollIndicator = false; scroll.alwaysBounceHorizontal = true; scroll.delaysContentTouches = false; scroll.delegate = self
-        addSubview(scroll); addSubview(brush)
+        addSubview(scroll); addSubview(brush); addSubview(time)
         tabs = Palette.groups.enumerated().map { i, g in
             let b = UIButton(type: .custom)
             b.setImage(Theme.icon(g.icon, 11), for: .normal); b.setTitle(" " + g.name, for: .normal); b.titleLabel?.font = Theme.font(12, .bold)
@@ -119,12 +125,15 @@ final class Palette: UIView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         let c = Palette.cell, w = bounds.width, side = max(12, (w - 720) / 2), left = eraser == nil ? 0 : side + c.width
-        var x = w - side
-        for b in switches.reversed() { x -= 38; b.frame = CGRect(x: x, y: 10, width: 38, height: 38); x -= 8 }
-        brush.frame = CGRect(x: side, y: 10, width: max(60, min(320, x - side - 8)), height: 38)
+        var x = side
+        for b in clock { b.frame = CGRect(x: x, y: 8, width: 36, height: 36); x += 44 }
+        time.frame = CGRect(x: x + 4, y: 8, width: w - side - x - 4, height: 36)
+        x = w - side
+        for b in switches.reversed() { x -= 36; b.frame = CGRect(x: x, y: 50, width: 36, height: 36); x -= 8 }
+        brush.frame = CGRect(x: side, y: 50, width: max(60, min(320, x - side - 8)), height: 36)
         let tab = (w - side * 2) / CGFloat(tabs.count)
-        for (i, b) in tabs.enumerated() { b.frame = CGRect(x: side + CGFloat(i) * tab, y: 56, width: tab, height: 30) }
-        let top: CGFloat = eraser == nil ? 74 : 94
+        for (i, b) in tabs.enumerated() { b.frame = CGRect(x: side + CGFloat(i) * tab, y: 92, width: tab, height: 30) }
+        let top: CGFloat = eraser == nil ? 108 : 126
         eraser?.frame = CGRect(x: side - 6, y: top, width: c.width, height: c.height)
         scroll.frame = CGRect(x: left, y: top, width: w - left, height: c.height)
         starts = []

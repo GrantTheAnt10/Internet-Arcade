@@ -40,7 +40,7 @@ workflows:
           xcrun simctl boot "$DEV" || true
           xcrun simctl bootstatus "$DEV"
           xcrun simctl install "$DEV" build/Debug-iphonesimulator/Grainfall.app
-          for demo in town menu volcano vortex nuke thermal level1 level9 lists; do
+          for demo in town war future zoom menu volcano vortex nuke thermal level1 level9 lists; do
             xcrun simctl launch --terminate-running-process "$DEV" com.granttheant10.grainfall -demo $demo
             sleep 6
             xcrun simctl io "$DEV" screenshot shots/$demo.png

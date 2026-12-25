@@ -13,10 +13,27 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var world: World? { puzzle ?? sandbox }
     private var level: Int?
     private var undo: [Data] = [], pendingImport: URL?
-    private var strokes: [ObjectIdentifier: CGPoint] = [:]
-    private var paused = false, thermal = false, gravity: Int32 = 0, won = false, holdTicks = 0
+    private var paused = false, thermal = false, gravity: Int32 = 0, won = false
+    private var peaceful = UserDefaults.standard.bool(forKey: "peaceful")
     private var tilt = UserDefaults.standard.object(forKey: "tilt") as? Bool ?? true
-    private var clock = 0.0, owed = 0.0
+
+    // Time. Fingers live on a steady 60 ticks a second; the world is owed steps at whatever speed the slider says.
+    private static let budget = 0.009               // seconds of simulation a frame, so 50x never freezes the controls
+    private var clock = 0.0, fingerTime = 0.0, owed = 0.0
+    private var meterTime = 0.0, meterSteps = 0.0, meter: Double?
+    private var speed: Double { palette.time.speed }
+    private var sandboxSpeed: Double?               // kept while a level is played, which starts at normal speed
+
+    // Fingers. One draws, two move the camera. A stroke waits a moment for a possible second finger before it leaves anything behind.
+    private enum Grip { case none, waiting, drawing, camera, spent }
+    private var fingers: [UITouch] = [], grip = Grip.none, start = CGPoint.zero, last = CGPoint.zero, holdTicks = 0
+    private var pinch = (anchor: CGPoint.zero, spread: CGFloat(1), zoom: CGFloat(1))
+    private(set) var camera = Camera()
+
+    private var watched: Int32?, chasing = false, goneAt = 0.0, saidCalm = -100.0
+    private let ring = UIView(), news = NewsTicker()
+    private lazy var person: PersonCard = PersonCard(follow: { [unowned self] in chasing.toggle(); person.following = chasing }, close: { [unowned self] in stopWatching() })
+    private lazy var wholeButton = RoundButton("arrow.down.right.and.arrow.up.left", "Show the whole world") { [unowned self] in stopChasing(); camera = Camera() }
 
     private lazy var menuButton = RoundButton("line.3.horizontal", "Menu") { [unowned self] in showMenu() }
     private lazy var undoButton = RoundButton("arrow.uturn.backward", "Undo") { [unowned self] in undoStroke() }
@@ -40,8 +57,11 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         canvas.isMultipleTouchEnabled = true
         canvas.onBegan = { [unowned self] in began($0) }
         canvas.onEnded = { [unowned self] in ended($0) }
+        palette.time.onChange = { [unowned self] in owed = 0; meter = nil; meterTime = 0; meterSteps = 0 }
+        pill.onTap = { [unowned self] in showClans() }
+        ring.isUserInteractionEnabled = false; ring.isHidden = true; ring.layer.borderWidth = 2.5; canvas.addSubview(ring)
         canvas.layer.cornerRadius = 14; canvas.layer.cornerCurve = .continuous; canvas.clipsToBounds = true
-        for v in [canvas, palette, pill] as [UIView] { view.addSubview(v) }
+        for v in [canvas, palette, pill, news, person, wholeButton] as [UIView] { view.addSubview(v) }
         palette.show(nil)
         refreshBar()
         motion.deviceMotionUpdateInterval = 1.0 / 20
@@ -63,15 +83,33 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     }
 
     private func openSandbox() {
-        // about 1.5 points a cell on a phone, coarser on an iPad so the grid stays near 200k cells
-        let columns = min(384, (canvas.bounds.width / 1.5).rounded()), cell = canvas.bounds.width / columns
-        let w = World(width: Int(columns), height: max(16, Int((canvas.bounds.height / cell).rounded(.down))))
-        sandbox = w
+        let size = WorldSize(rawValue: UserDefaults.standard.object(forKey: "size") as? Int ?? -1), grid = (size ?? .medium).grid(in: canvas.bounds.size)
+        let w = World(width: grid.w, height: grid.h)
+        install(w)
         #if DEBUG
         if let demo = UserDefaults.standard.string(forKey: "demo") { startDemo(demo, w); return }
         #endif
-        if let data = SceneStore.loadCurrent() { w.restore(data) }
+        if let data = SceneStore.loadCurrent(), load(data), size == nil, let old = sandbox, w !== old {
+            // The first start since sizes exist: the old world moves to the bigger grains if all of it fits.
+            if w.restore(data), !w.isMissing(partOf: old) { install(w) } else { news.push("plus.magnifyingglass", Theme.accent, "Pinch to zoom in, or pick a World size in the menu for bigger grains") }
+        }
+        if size == nil { UserDefaults.standard.set(WorldSize.medium.rawValue, forKey: "size") }
         if let url = pendingImport { pendingImport = nil; importScene(from: url) }
+    }
+    /// Every new sandbox comes through here, whether from the menu, a file or undo.
+    private func install(_ w: World) { sand_set_gravity(w.sim, gravity); sand_set_peaceful(w.sim, peaceful); sandbox = w; freshView() }
+    /// The world on screen is another one now.
+    private func freshView() { camera = Camera(); grip = fingers.isEmpty ? .none : .spent; stopWatching(); news.clear(); statusTicks = 0; owed = 0 }
+    /// Puts a snapshot in the sandbox, at the size it was taken if that is a sensible one.
+    private func load(_ data: Data) -> Bool {
+        guard let sandbox else { return false }
+        if let size = World.size(of: data), size != (sandbox.width, sandbox.height) {
+            let w = World(width: size.w, height: size.h)
+            guard w.restore(data) else { return false }
+            install(w); return true
+        }
+        guard sandbox.restore(data) else { return false }
+        stopWatching(); return true
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -84,16 +122,35 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
         guard let world else { return }
-        let now = CACurrentMediaTime(); owed = min(owed + now - clock, 2.5 / 60); clock = now
+        let now = CACurrentMediaTime(), real = now - clock, passed = min(max(0, real), 2.5 / 60); clock = now
         readTilt()
-        // Fixed 60 steps a second, with a little slack so display jitter does not cause a double step.
-        while owed > 0.8 / 60 { owed -= 1.0 / 60; paint(world); if !paused { sand_step(world.sim) } }
-        feedback.handle(sand_take_events(world.sim))
-        updateStatus(world)
-        renderer?.draw(world, in: canvas, thermal: thermal)
+        // A little slack, so display jitter does not cause a double step.
+        fingerTime += passed
+        while fingerTime > 0.8 / 60 { fingerTime -= 1.0 / 60; touch(world) }
+        if grip == .camera { moveCamera(world) }
+        advance(world, by: passed, since: now, real: real)
+        let events = sand_take_events(world.sim)
+        feedback.handle(events, speed: speed)
+        updateStatus(world); updatePeople(world, now)
+        renderer?.draw(world, in: canvas, camera: camera, thermal: thermal, rattle: paused ? 0 : min(1, speed))
+    }
+    private func advance(_ world: World, by passed: Double, since: Double, real: Double) {
+        guard !paused else { owed = 0; meterTime = 0; meterSteps = 0; return }
+        if real > 0.2 { meterTime = 0; meterSteps = 0 }         // a hiccup says nothing about how fast the world can run
+        owed += passed * 60 * speed
+        while owed > 0.8 {
+            sand_step(world.sim); owed -= 1; meterSteps += 1
+            if CACurrentMediaTime() - since > GameViewController.budget { owed = min(owed, 0); break }      // what did not fit is dropped, or it would pile up
+        }
+        meterTime += real > 0.2 ? 0 : real
+        guard meterTime > 0.5 else { return }
+        let sample = meterSteps / 60 / meterTime; meterTime = 0; meterSteps = 0
+        let smooth = meter.map { $0 * 0.6 + sample * 0.4 } ?? sample; meter = smooth
+        let slow = speed >= 1 && smooth < speed * (palette.time.real == nil ? 0.85 : 0.93)
+        palette.time.real = slow ? smooth : nil
     }
 
-    func setActive(_ on: Bool) { canvas.isPaused = !on; clock = CACurrentMediaTime(); owed = 0; if !on { strokes.removeAll() } }
+    func setActive(_ on: Bool) { canvas.isPaused = !on; clock = CACurrentMediaTime(); owed = 0; fingerTime = 0; meterTime = 0; meterSteps = 0; if !on { fingers = []; grip = .none } }
     func autosave() { if let sandbox { SceneStore.saveCurrent(sandbox) } }
 
     private func readTilt() {
@@ -106,51 +163,151 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         sand_set_gravity(world.sim, gravity)
     }
 
-    // MARK: drawing with fingers
+    // MARK: fingers
 
     private func cell(at p: CGPoint, _ world: World) -> (x: Int32, y: Int32) {
-        let r = Renderer.fit(world, in: canvas.bounds.size)
+        let r = camera.frame(world, in: canvas.bounds.size)
         return (Int32(((p.x - r.minX) / r.width * CGFloat(world.width)).rounded(.down)), Int32(((p.y - r.minY) / r.height * CGFloat(world.height)).rounded(.down)))
     }
-    private func began(_ touch: UITouch) {
-        guard let world else { return }
-        if strokes.isEmpty, level == nil { undo.append(world.snapshot()); if undo.count > 12 { undo.removeFirst() }; undoButton.isEnabled = true }
-        let p = touch.location(in: canvas); strokes[ObjectIdentifier(touch)] = p; canvas.live[ObjectIdentifier(touch)] = touch
-        if palette.tool >= T_LIGHTNING { let c = cell(at: p, world); sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool)); holdTicks = 0 }
+    private func began(_ finger: UITouch) {
+        fingers.append(finger)
+        if fingers.count == 1 { start = finger.location(in: canvas); last = start; holdTicks = 0; grip = .waiting } else if fingers.count == 2 { grip = .camera; stopChasing(); startPinch() }
     }
-    /// Draws the piece since the last step, so quick taps and flicks are not lost.
-    private func ended(_ touch: UITouch) {
-        guard let last = strokes.removeValue(forKey: ObjectIdentifier(touch)), touch.phase == .ended, let world, palette.tool < T_LIGHTNING else { return }
-        let a = cell(at: last, world), b = cell(at: touch.location(in: canvas), world)
-        sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool))
+    private func ended(_ finger: UITouch) {
+        guard let i = fingers.firstIndex(of: finger) else { return }
+        fingers.remove(at: i)
+        if finger.phase == .ended, let world {              // quick taps and flicks are not lost
+            if grip == .waiting { beginStroke(world); draw(to: finger.location(in: canvas), world) } else if grip == .drawing { draw(to: finger.location(in: canvas), world) }
+        }
+        if fingers.isEmpty { grip = .none } else if grip == .camera, fingers.count >= 2 { startPinch() } else { grip = .spent }
     }
-    private func paint(_ world: World) {
+    /// 60 times a second, whatever the speed of the world.
+    private func touch(_ world: World) {
+        guard grip == .waiting || grip == .drawing, let finger = fingers.first else { return }
+        let p = finger.location(in: canvas)
         holdTicks += 1
-        for (id, last) in strokes {
-            guard let touch = canvas.live[id] else { continue }
-            let p = touch.location(in: canvas), a = cell(at: last, world), b = cell(at: p, world)
-            strokes[id] = p
-            if palette.tool < T_LIGHTNING { sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool)) }
-            else if palette.tool == T_LIGHTNING, level == nil, holdTicks % 9 == 0 { sand_paint(world.sim, b.x, b.y, b.x, b.y, 0, Int32(T_LIGHTNING)) }
-            else if palette.tool == T_FOLK, holdTicks % 12 == 0 { sand_paint(world.sim, b.x, b.y, b.x, b.y, 0, Int32(T_FOLK)) }
+        if grip == .waiting {
+            guard holdTicks > 4 || hypot(p.x - start.x, p.y - start.y) > 4 else { return }
+            beginStroke(world); grip = .drawing
+        }
+        draw(to: p, world)
+        guard level == nil || palette.tool == T_FOLK, holdTicks > 0 else { return }
+        switch palette.tool {
+        case T_LIGHTNING where holdTicks % 9 == 0, T_FOLK where holdTicks % 12 == 0, T_RAGE where holdTicks % 12 == 0, T_PEACE where holdTicks % 12 == 0: use(at: p, world)
+        default: break
         }
     }
-    private func undoStroke() { if let data = undo.popLast() { sandbox?.restore(data) }; undoButton.isEnabled = !undo.isEmpty }
-    private func clear() { guard let sandbox else { return }; undo.append(sandbox.snapshot()); if undo.count > 12 { undo.removeFirst() }; undoButton.isEnabled = true; sand_clear(sandbox.sim) }
+    private func beginStroke(_ world: World) {
+        holdTicks = 0
+        if palette.tool == Palette.inspect { inspect(at: start, world); return }
+        if level == nil { remember(world.snapshot()) }
+        if palette.tool >= T_LIGHTNING { use(at: start, world) }
+    }
+    private func use(at p: CGPoint, _ world: World) {
+        let c = cell(at: p, world), now = CACurrentMediaTime()
+        sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool))
+        if palette.tool == T_RAGE, peaceful, level == nil, now - saidCalm > 6 { saidCalm = now; news.push("heart.fill", Theme.good, "Wars are off. Turn them on in the menu") }
+    }
+    private func draw(to p: CGPoint, _ world: World) {
+        if palette.tool < T_LIGHTNING {
+            let a = cell(at: last, world), b = cell(at: p, world)
+            sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool))
+        }
+        last = p
+    }
+
+    private var twoFingers: (middle: CGPoint, spread: CGFloat) {
+        let a = fingers[0].location(in: canvas), b = fingers[1].location(in: canvas)
+        return (CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), max(24, hypot(a.x - b.x, a.y - b.y)))
+    }
+    private func startPinch() {
+        guard let world else { return }
+        let f = camera.frame(world, in: canvas.bounds.size), t = twoFingers
+        pinch = (CGPoint(x: (t.middle.x - f.minX) / f.width, y: (t.middle.y - f.minY) / f.height), t.spread, camera.zoom)
+    }
+    private func moveCamera(_ world: World) {
+        let t = twoFingers
+        camera.place(pinch.anchor, under: t.middle, zoom: pinch.zoom * t.spread / pinch.spread, world, in: canvas.bounds.size)
+    }
+
+    private func remember(_ data: Data) { undo.append(data); if undo.count > 12 { undo.removeFirst() }; undoButton.isEnabled = true }
+    private func undoStroke() { if let data = undo.popLast() { _ = load(data) }; undoButton.isEnabled = !undo.isEmpty }
+    private func clear() { guard let sandbox else { return }; remember(sandbox.snapshot()); sand_clear(sandbox.sim); stopWatching() }
+
+    // MARK: people
+
+    private func inspect(at p: CGPoint, _ world: World) {
+        let c = cell(at: p, world), perCell = camera.frame(world, in: canvas.bounds.size).width / CGFloat(world.width)
+        let id = sand_person_near(world.sim, c.x, c.y, Int32(max(2, (22 / perCell).rounded())))
+        guard id != 0 else { stopWatching(); return }
+        if id != watched { stopChasing() }
+        watched = id; statusTicks = 0; UISelectionFeedbackGenerator().selectionChanged()
+    }
+    private func stopChasing() { chasing = false; person.following = false }
+    private func stopWatching() { watched = nil; ring.isHidden = true; person.isHidden = true; stopChasing() }
+
+    /// The card, the ring around whoever it is about, and the news.
+    private func updatePeople(_ world: World, _ now: Double) {
+        let view = canvas.bounds.size
+        if let id = watched {
+            var p = SandPerson()
+            if sand_person(world.sim, id, &p) {
+                let spot = CGPoint(x: (CGFloat(p.x) + 0.5) / CGFloat(world.width), y: (CGFloat(p.y) + 0.5) / CGFloat(world.height))
+                if chasing {        // glide there: closer, and with them moving towards the middle
+                    let f = camera.frame(world, in: view), at = CGPoint(x: f.minX + spot.x * f.width, y: f.minY + spot.y * f.height), ease: CGFloat = 0.1
+                    camera.place(spot, under: CGPoint(x: at.x + (view.width / 2 - at.x) * ease, y: at.y + (view.height / 2 - at.y) * ease),
+                                 zoom: camera.zoom < 3.95 ? camera.zoom + max(0.055, (4 - camera.zoom) * ease) : camera.zoom, world, in: view)
+                }
+                let f = camera.frame(world, in: view), side = max(26, 13 * f.width / CGFloat(world.width))
+                ring.bounds = CGRect(x: 0, y: 0, width: side, height: side); ring.layer.cornerRadius = side / 2
+                ring.center = CGPoint(x: f.minX + spot.x * f.width, y: f.minY + spot.y * f.height)
+                ring.layer.borderColor = Theme.clan(p.r, p.g, p.b).cgColor; ring.isHidden = false
+                if statusTicks % 5 == 0 || person.isHidden { person.show(p); person.isHidden = false }
+            } else { watched = nil; ring.isHidden = true; stopChasing(); person.showGone(); goneAt = now }
+        } else if person.isGone, !person.isHidden, now - goneAt > 3.5 { person.isHidden = true }
+
+        var item = SandNews()
+        while sand_take_news(world.sim, &item) {
+            if level != nil { continue }
+            if Int(item.kind) == NEWS_WAR { feedback.war() }
+            news.push(NewsTicker.icon(Int(item.kind)), Theme.clan(item.r, item.g, item.b), text(item.text), weight: NewsTicker.weight(Int(item.kind)))
+        }
+        news.tick(now)
+        placeOverlays()
+    }
+    private func placeOverlays() {
+        let c = canvas.frame, wide = min(c.width - 24, 380), tall = PersonCard.height
+        // the card sits at the top and only moves down while the one it is about is behind it
+        let low = !person.isHidden && !ring.isHidden && ring.center.y < tall + 30
+        person.frame = CGRect(x: c.midX - wide / 2, y: low ? c.maxY - tall - 10 : c.minY + 10, width: wide, height: tall)
+        let top = c.minY + 10 + (person.isHidden || low ? 0 : tall + 8)
+        wholeButton.isHidden = camera.isWhole; wholeButton.frame = CGRect(x: c.maxX - 52, y: top, width: 40, height: 40)
+        news.place(x: c.midX, top: top, room: c.width - 116)
+    }
+    private func showClans() {
+        guard let world = sandbox, level == nil else { return }
+        var list = [SandClan](repeating: SandClan(), count: Int(SAND_CLANS))
+        let n = max(0, min(list.count, Int(sand_clans(world.sim, &list, Int32(SAND_CLANS)))))
+        guard n > 0 else { return }
+        let rows = list.prefix(n).map { c in (view: ClanRow(c, enemy: c.enemy >= 0 && Int(c.enemy) < n ? text(list[Int(c.enemy)].name) : nil) as UIView, height: ClanRow.height) }
+        CardView(title: "Clans", panels: rows, rows: [CardView.Row(title: "Back to the world", icon: "checkmark", style: .main)]).show(in: view)
+    }
 
     // MARK: top bar and menu
 
     private func refreshBar() {
         let left = level == nil ? [menuButton, undoButton] : [menuButton, restartButton]
-        let right = (level == nil ? [] : [hintButton]) + (paused ? [stepButton] : []) + [pauseButton]
+        let right = level == nil ? [] : [hintButton], clock = [pauseButton] + (paused ? [stepButton] : [])
         if left != barLeft || right != barRight {
             (barLeft + barRight).forEach { $0.removeFromSuperview() }; (left + right).forEach(view.addSubview)
             barLeft = left; barRight = right; view.setNeedsLayout()
         }
+        if palette.clock != clock { palette.clock = clock }
         let wanted = level == nil ? [tiltButton, thermalButton, clearButton] : [thermalButton]
         if palette.switches != wanted { palette.switches = wanted }
         pauseButton.setIcon(paused ? "play.fill" : "pause.fill"); pauseButton.isOn = paused; pauseButton.accessibilityLabel = paused ? "Play" : "Pause"
         thermalButton.isOn = thermal; tiltButton.isOn = tilt; undoButton.isEnabled = !undo.isEmpty
+        if level != nil { pill.isEnabled = false }
         statusTicks = 0
     }
     private func showMenu() {
@@ -159,10 +316,34 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
             CardView.Tile(title: "Sandbox", detail: "Do what you want", image: sandbox?.image(bottom: 150), chosen: level == nil) { [weak self] in if self?.level != nil { self?.leaveLevel() } },
             CardView.Tile(title: "Campaign", detail: "\(solved) of \(total) solved", image: LevelList.picture(level ?? 3), chosen: level != nil) { [weak self] in self?.showLevels() },
         ]
-        let scenes = [CardView.Row(title: "Save scene", icon: "square.and.arrow.down.fill") { [weak self] in self?.saveScene() },
-                      CardView.Row(title: "My scenes", icon: "square.stack.fill") { [weak self] in self?.showScenes() }]
-        let sound = CardView.Row(title: Feedback.muted ? "Sound is off" : "Sound is on", icon: Feedback.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { Feedback.muted.toggle() }
-        CardView(title: "Grainfall", tiles: tiles, rows: (level == nil ? scenes : []) + [sound]).show(in: view)
+        let scenes = [CardView.Row(title: "Save scene", icon: "square.and.arrow.down.fill", half: true) { [weak self] in self?.saveScene() },
+                      CardView.Row(title: "My scenes", icon: "square.stack.fill", half: true) { [weak self] in self?.showScenes() }]
+        func sound() -> (title: String, icon: String) { Feedback.muted ? ("Sound is off", "speaker.slash.fill") : ("Sound is on", "speaker.wave.2.fill") }
+        func wars() -> (title: String, icon: String) { peaceful ? ("Wars are off", "heart.fill") : ("Wars are on", "shield.fill") }
+        let switches = [CardView.Row(title: sound().title, icon: sound().icon, half: true, toggle: { Feedback.muted.toggle(); return sound() }),
+                        CardView.Row(title: wars().title, icon: wars().icon, half: true, toggle: { [weak self] in self?.togglePeace(); return wars() })]
+        let sizes = WorldSize.allCases.map { size -> CardView.Choice in
+            let grid = size.grid(in: canvas.bounds.size)
+            return CardView.Choice(title: size.name, picture: { WorldSize.picture(size, $0) }, chosen: sandbox.map { grid == ($0.width, $0.height) } ?? false) { [weak self] in self?.resize(to: size) }
+        }
+        CardView(title: "Grainfall", tiles: tiles, choices: level == nil ? sizes : [], caption: "World size, and how big the grains look", rows: (level == nil ? scenes : []) + switches).show(in: view)
+    }
+    private func togglePeace() {
+        peaceful.toggle(); UserDefaults.standard.set(peaceful, forKey: "peaceful")
+        for w in [sandbox, puzzle].compactMap({ $0 }) { sand_set_peaceful(w.sim, peaceful) }
+    }
+    private func resize(to size: WorldSize, anyway: Bool = false) {
+        guard let old = sandbox else { return }
+        let grid = size.grid(in: canvas.bounds.size)
+        guard grid != (old.width, old.height) else { return }
+        let before = old.snapshot(), w = World(width: grid.w, height: grid.h)
+        guard w.restore(before) else { return }
+        if !anyway, w.isMissing(partOf: old) {
+            CardView(title: "Not all of it fits", message: "\(size.name) has bigger grains and room for fewer of them, so what sticks out over the top or the sides would be cut off. Undo brings it back.",
+                     rows: [CardView.Row(title: "Cut it to \(size.name)", icon: "scissors", style: .main) { [weak self] in self?.resize(to: size, anyway: true) }, CardView.Row(title: "Leave it as it is", icon: "xmark")]).show(in: view)
+            return
+        }
+        remember(before); install(w); UserDefaults.standard.set(size.rawValue, forKey: "size")
     }
     /// The pill at the top, refreshed a few times a second.
     private func updateStatus(_ world: World) {
@@ -171,15 +352,17 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         guard statusTicks < 0 else { return }
         statusTicks = 15
         let t = sand_town(world.sim)
+        if pill.isEnabled != (t.people > 0) { pill.isEnabled = t.people > 0 }
         guard t.people > 0 else { pill.show("hourglass", Theme.accent, "Sandbox", "Add people, then feed them bricks"); return }
-        let people = t.people == 1 ? "1 person" : "\(t.people) people"
-        let homes = [t.houses > 0 ? "\(t.houses) house\(t.houses == 1 ? "" : "s")" : nil, t.towers > 0 ? "\(t.towers) tower\(t.towers == 1 ? "" : "s"), tallest \(t.tallest)" : nil].compactMap { $0 }.joined(separator: ", ")
+        let who = count(Int(t.people), "person", "people") + ", " + String(cString: sand_age_name(t.age)), several = t.clans > 1
+        let homes = [several ? "\(t.clans) clans" : nil, t.houses > 0 ? count(Int(t.houses), "house") : nil, t.towers > 0 ? count(Int(t.towers), "tower") + (several ? "" : ", tallest \(t.tallest)") : nil].compactMap { $0 }.joined(separator: ", ")
         switch Int(t.status) {
-        case TOWN_HUNGRY: pill.show("cube.fill", Theme.warn, people, "Out of materials, pour some more")
-        case TOWN_NO_ROOM: pill.show("exclamationmark.triangle.fill", Theme.warn, people, "Nowhere flat enough to build")
-        case TOWN_FINISHED: pill.show("star.fill", Theme.accent, people, "City complete, \(homes)")
-        case TOWN_BUILDING: pill.show("hammer.fill", Theme.accent, people, homes.isEmpty ? "Building their first house" : homes)
-        default: pill.show("person.2.fill", Theme.good, people, homes.isEmpty ? "Settling in" : homes)
+        case TOWN_WAR: pill.show("shield.fill", Theme.bad, who, (t.wars > 1 ? "\(t.wars) wars" : "At war") + (homes.isEmpty ? "" : ", " + homes))
+        case TOWN_HUNGRY: pill.show("cube.fill", Theme.warn, who, "Out of materials, pour some more")
+        case TOWN_NO_ROOM: pill.show("exclamationmark.triangle.fill", Theme.warn, who, "Nowhere flat enough to build")
+        case TOWN_FINISHED: pill.show("star.fill", Theme.accent, who, "City complete, \(homes)")
+        case TOWN_BUILDING: pill.show("hammer.fill", Theme.accent, who, homes.isEmpty ? "Building their first home" : homes)
+        default: pill.show("person.2.fill", Theme.good, who, homes.isEmpty ? "Settling in" : homes)
         }
     }
     private func toggleTilt() {
@@ -225,8 +408,8 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if level != nil { leaveLevel() }
         guard let sandbox else { return }
         let before = sandbox.snapshot()
-        guard let data, sandbox.restore(data) else { alert("Couldn't open that scene", "The file is damaged or isn't a Grainfall scene."); return }
-        undo.append(before); refreshBar()
+        guard let data, load(data) else { alert("Couldn't open that scene", "The file is damaged or isn't a Grainfall scene."); return }
+        remember(before); refreshBar()
     }
 
     // MARK: campaign
@@ -235,14 +418,16 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private func play(_ index: Int) {
         guard let info = sand_level_info(Int32(index))?.pointee else { return }
         let w = puzzle ?? World(width: Int(LEVEL_W), height: Int(LEVEL_H))
-        sand_level_start(w.sim, Int32(index)); strokes.removeAll()
         let entering = level != index
-        puzzle = w; level = index; won = false; paused = false
+        if entering { if level == nil { sandboxSpeed = speed }; palette.time.set(1) }
+        level = index; sand_set_peaceful(w.sim, peaceful); sand_level_start(w.sim, Int32(index)); if entering { freshView() }
+        puzzle = w; won = false; paused = false
         if entering { palette.show([info.tools.0, info.tools.1, info.tools.2].map(Int.init).filter { $0 != 0 }) }
         refreshBar(); view.setNeedsLayout()
     }
     private func leaveLevel() {
-        level = nil; puzzle = nil; strokes.removeAll(); paused = false
+        level = nil; puzzle = nil; freshView(); paused = false
+        if let v = sandboxSpeed { sandboxSpeed = nil; palette.time.set(v) }
         palette.show(nil); refreshBar(); view.setNeedsLayout()
     }
     private func showHint() { if let l = level, let info = sand_level_info(Int32(l))?.pointee { CardView(title: String(cString: info.title), message: String(cString: info.hint), rows: [CardView.Row(title: "Got it", icon: "checkmark", style: .main) {}]).show(in: view) } }
@@ -263,12 +448,27 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         let W = Int32(w.width), H = Int32(w.height), s = w.sim
         func fill(_ x0: Int32, _ y0: Int32, _ x1: Int32, _ y1: Int32, _ t: Int) { for _ in 0 ..< 14 { for y in y0 ... y1 { sand_paint(s, x0, y, x1, y, 0, Int32(t)) } } }
         if name.hasPrefix("level"), let n = Int(name.dropFirst(5)) { play(n - 1); return }
-        if name == "town" || name == "menu" {
+        let until = CACurrentMediaTime() + 5             // however slow the simulator is, launching has to finish
+        func live(_ steps: Int, _ dropsEvery: Int) {
+            for t in 0 ..< steps {
+                if t % 64 == 0, CACurrentMediaTime() > until { return }
+                if t % dropsEvery == 0 { let x = Int32.random(in: 12 ... W - 12), m = [M_BRICK, M_SAND, M_STONE, M_GLASS, M_METAL][t / dropsEvery % 5]; for _ in 0 ..< 6 { sand_paint(s, x - 8, H * 2 / 3, x + 8, H * 2 / 3, 4, Int32(m)) } }
+                sand_step(s)
+            }
+        }
+        if name == "war" || name == "future" {
+            for x in [W / 7, W - W / 7] { for k in Int32(0) ..< 7 { sand_paint(s, x - 9 + k * 3, H - 12, x - 9 + k * 3, H - 12, 0, Int32(T_FOLK)) } }
+            live(name == "war" ? 14000 : 60000, 110)
+            if name == "war" { for k in Int32(1) ..< 8 { sand_paint(s, W * k / 8, H - 8, W * k / 8, H - 8, 0, Int32(T_RAGE)) }; for _ in 0 ..< 500 { sand_step(s) } }
+            return
+        }
+        if name == "town" || name == "menu" || name == "zoom" {
             for k in 0 ..< 8 { sand_paint(s, W / 2 - 40 + Int32(k) * 10, H - 12, W / 2 - 40 + Int32(k) * 10, H - 12, 0, Int32(T_FOLK)) }
             for t in 0 ..< 16000 {
                 if t % 120 == 0 { let x = Int32.random(in: 15 ... W - 15), m = [M_BRICK, M_SAND, M_STONE, M_GLASS][t / 120 % 4]; for _ in 0 ..< 6 { sand_paint(s, x - 8, H - 60, x + 8, H - 60, 5, Int32(m)) } }
                 sand_step(s)
             }
+            if name == "zoom" { camera.place(CGPoint(x: 0.5, y: 0.93), under: CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), zoom: 4, w, in: canvas.bounds.size) }
             if name == "menu" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.showMenu() } }
             return
         }
@@ -284,11 +484,10 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     #endif
 }
 
-/// Metal view that reports touches and keeps hold of the live ones, so a finger held still keeps pouring.
+/// Metal view that reports touches. The game holds on to them, so a finger held still keeps pouring.
 final class TouchCanvas: MTKView {
     var onBegan: ((UITouch) -> Void)?, onEnded: ((UITouch) -> Void)?
-    var live: [ObjectIdentifier: UITouch] = [:]
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { touches.forEach { onBegan?($0) } }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { touches.forEach { live[ObjectIdentifier($0)] = nil; onEnded?($0) } }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { touches.forEach { onEnded?($0) } }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { touchesEnded(touches, with: event) }
 }

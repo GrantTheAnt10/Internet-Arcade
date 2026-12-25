@@ -14,7 +14,9 @@ enum {
     M_BLOCK,        // masonry people make out of a powder, which `aux` remembers
     M_COUNT,
     // tools that are not cells
-    T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK
+    T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK,
+    T_RAGE,         // everybody nearby loses their temper
+    T_PEACE         // everybody nearby calms down, and wars there end
 };
 
 typedef struct Sand Sand;
@@ -45,16 +47,37 @@ int sand_count(const Sand *s, int type);
 int sand_awake_chunks(const Sand *s);
 
 /// Effects since the last call; reading resets them.
-typedef struct { float boom; int zaps, built, born, died; } SandEvents;
+typedef struct { float boom; int zaps, built, born, died, hits, shots; } SandEvents;   // hits: blows landed, shots: arrows and bullets fired
 SandEvents sand_take_events(Sand *s);
 float sand_shake(const Sand *s);
 float sand_flash(const Sand *s);
 
 // ---- people ----
-enum { TOWN_NONE, TOWN_SETTLING, TOWN_BUILDING, TOWN_HUNGRY, TOWN_NO_ROOM, TOWN_FINISHED };
-typedef struct { int people, homes, houses, towers, tallest, status; } SandTown;
-/// `homes` is how many people the finished buildings can hold, `tallest` the floors of the highest tower.
+// People belong to clans. A clan starts with tents and works its way up through the ages; clans can quarrel and go to war.
+#define SAND_CLANS 4
+enum { TOWN_NONE, TOWN_SETTLING, TOWN_BUILDING, TOWN_HUNGRY, TOWN_NO_ROOM, TOWN_FINISHED, TOWN_WAR };
+enum { AGE_CAMP, AGE_VILLAGE, AGE_TOWN, AGE_CITY, AGE_METROPOLIS, AGE_FUTURE, AGE_COUNT };
+/// Everybody together. `homes` is how many people the finished buildings can hold, `houses` counts tents, huts and houses,
+/// `tallest` is the floors of the highest tower, `age` that of the most advanced clan.
+typedef struct { int people, homes, houses, towers, tallest, status, clans, wars, age; } SandTown;
 SandTown sand_town(const Sand *s);
+const char *sand_age_name(int age);
+
+typedef struct { char name[24]; uint8_t r, g, b; int people, fighters, buildings, age, kills, enemy; } SandClan;     // enemy: index in the same list, -1 at peace
+/// Fills `out` with the living clans, biggest first, and returns how many there are.
+int sand_clans(const Sand *s, SandClan *out, int max);
+/// With peace enforced nobody fights, whatever happens. Off by default; not part of a saved scene, kept by sand_clear.
+void sand_set_peaceful(Sand *s, bool on);
+
+/// Things worth telling the player, oldest first. Returns false when there is nothing new.
+enum { NEWS_TOWN, NEWS_AGE, NEWS_FIGHT, NEWS_WAR, NEWS_PEACE };
+typedef struct { int kind; uint8_t r, g, b; char text[96]; } SandNews;
+bool sand_take_news(Sand *s, SandNews *out);
+
+/// One person. Ids are never 0, and are not reused while the scene is open.
+typedef struct { char name[16], clan[24], trait[24], mood[24], doing[48]; uint8_t r, g, b; int years, kills, health; float x, y; } SandPerson;    // health 0-100; x, y are cells, at the chest
+int sand_person_near(const Sand *s, int x, int y, int reach);
+bool sand_person(const Sand *s, int id, SandPerson *out);
 
 size_t sand_save_size(const Sand *s);
 void sand_save(const Sand *s, uint8_t *out);

@@ -1,12 +1,12 @@
 #include <metal_stdlib>
 using namespace metal;
 
-struct Uniforms { float2 shake; float2 texels; float flash; float pixelsPerCell; };
+struct Uniforms { float4 window; float2 texels; float flash; float pixelsPerCell; };
 struct V { float4 pos [[position]]; float2 uv; };
 
 vertex V quadVertex(uint i [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
     float2 p = float2(i & 1, i >> 1);
-    return { float4(p.x * 2 - 1 + u.shake.x, 1 - p.y * 2 + u.shake.y, 0, 1), p };
+    return { float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1), u.window.xy + p * u.window.zw };
 }
 
 fragment float4 quadFragment(V in [[stage_in]], constant Uniforms &u [[buffer(0)]],
