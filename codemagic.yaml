@@ -1,7 +1,7 @@
 # Codemagic builds. Start them by hand from the Codemagic dashboard; nothing here runs on push.
 workflows:
   grainfall:
-    name: Grainfall (unsigned IPA)
+    name: Grainfall (unsigned IPA in a zip)
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
@@ -25,8 +25,9 @@ workflows:
             CURRENT_PROJECT_VERSION=$PROJECT_BUILD_NUMBER CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build 2>&1 | tee device.log
           mkdir -p dist/Payload
           cp -R build/Release-iphoneos/Grainfall.app dist/Payload/
-          (cd dist && zip -qry Grainfall.ipa Payload)
-          du -sh dist/Payload/Grainfall.app dist/Grainfall.ipa
+          # Codemagic offers to install a bare .ipa, which fails because it is unsigned, so it is delivered inside a zip
+          (cd dist && zip -qry Grainfall.ipa Payload && zip -q Grainfall.zip Grainfall.ipa)
+          du -sh dist/Payload/Grainfall.app dist/Grainfall.zip
       - name: Run it in the simulator and take screenshots
         ignore_failure: true        # the IPA is already built by now, so a simulator hiccup should not lose it
         script: |
@@ -46,6 +47,6 @@ workflows:
           done
           xcrun simctl spawn "$DEV" launchctl list | grep grainfall      # fails the step if the app crashed
     artifacts:
-      - grainfall/dist/Grainfall.ipa
+      - grainfall/dist/Grainfall.zip
       - grainfall/shots/*.png
       - grainfall/*.log
