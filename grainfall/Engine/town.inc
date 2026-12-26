@@ -103,7 +103,7 @@ static inline bool fits(int plan, int t) {
     switch (plan & 7) {
     case P_WALL: case P_ROOF: case P_CLOTH: case P_TRIM: return MAT[t].cls == STATIC && t != M_VIRUS;
     case P_GLASS: return t == M_GLASS || t == M_ICE;
-    case P_FOOT: return MAT[t].cls == STATIC || MAT[t].cls == POWDER;
+    case P_FOOT: return MAT[t].cls == STATIC || (MAT[t].cls == POWDER && t != M_VIRUS);
     case P_DOOR: return openType(t);
     }
     return true;

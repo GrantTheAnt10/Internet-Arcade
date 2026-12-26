@@ -121,7 +121,8 @@ static void stuffTest(void) {                           // the materials in stuf
     // virus: eats a hole, spares glass and metal, runs out of strength, burns off
     block(s, 0, 60, 159, 159, M_SAND); block(s, 100, 80, 120, 99, M_GLASS); block(s, 40, 80, 60, 99, M_METAL); block(s, 80, 90, 80, 90, M_VIRUS); go(s, 600); int early = sand_count(s, M_VIRUS), most1 = 0; for (int k = 0; k < 7200; k++) { sand_step(s); if (k % 60 == 0 && sand_count(s, M_VIRUS) > most1) most1 = sand_count(s, M_VIRUS); }
     int eaten = 160 * 100 - 840 - sand_count(s, M_SAND); CHECK(early > 60 && early < 1500 && most1 > 200, "virus: %d cells after 10 s, %d at most", early, most1); CHECK(sand_count(s, M_GLASS) == 420 && sand_count(s, M_METAL) == 420, "virus left %d glass, %d metal", sand_count(s, M_GLASS), sand_count(s, M_METAL));
-    CHECK(eaten > 800 && eaten < 11000 && sand_count(s, M_VIRUS) < 20, "one speck ate %d of 15160 sand, %d virus left", eaten, sand_count(s, M_VIRUS));
+    go(s, 60 * 330); eaten = 160 * 100 - 840 - sand_count(s, M_SAND);
+    CHECK(eaten > 1500 && eaten < 11000 && sand_count(s, M_VIRUS) < 60, "one speck ate %d of 15160 sand, %d virus left", eaten, sand_count(s, M_VIRUS));
     sand_clear(s); block(s, 40, 60, 120, 159, M_SAND); block(s, 60, 80, 100, 140, M_VIRUS); int all = sand_count(s, M_VIRUS); for (int k = 0; k < 400; k++) { if (k < 60) { sand_paint(s, 80, 110, 80, 110, 8, T_HEAT); } sand_step(s); } CHECK(sand_count(s, M_VIRUS) < all / 10, "virus: %d of %d survive a fire", sand_count(s, M_VIRUS), all);
     // seeds: fall, wait on dry stone, sprout on soil, drink fast
     sand_clear(s); block(s, 0, 150, 159, 159, M_STONE); block(s, 40, 20, 60, 22, M_SEED); go(s, 400); CHECK(sand_count(s, M_SEED) == 63 && sand_type_at(s, 50, 149) == M_SEED, "%d seeds on dry stone", sand_count(s, M_SEED));
@@ -192,6 +193,15 @@ static void reviewTest(void) {                          // bugs that were found 
     s = hamlet(6, 90); for (int q = 0; q < s->nfolk; q++) { Folk *p = &s->folk[q]; if (p->inside) continue; put1(s, (int)p->x - 1, (int)p->y - 4, T_PLAY); uint64_t key = sand_driver_key(s); const Folk *a = byId(s, s->driven); int name = a->name, born = a->span; CHECK(key, "no key"); CHECK(reload(s, s), "load"); CHECK(!sand_driver(s, NULL) && sand_drive_again(s, key), "lost somebody in a load"); a = byId(s, s->driven); CHECK(a && a->name == name && a->span == born, "somebody else after a load"); } sand_free(s);
     s = sand_create(262, 200, 3); block(s, 0, 120, 261, 199, M_SOIL); block(s, 130, 118, 134, 119, M_VIRUS); int soil = sand_count(s, M_SOIL); for (int k = 0; k < 60 * 150; k++) { if (k % 1200 == 0) put1(s, 130, 110, T_TORNADO); sand_step(s); } CHECK(sand_count(s, M_SOIL) > soil / 2, "tornadoes helped the virus eat %d of %d", soil - sand_count(s, M_SOIL), soil); sand_free(s);
 }
+static void livelyTest(void) {                          // rubber hops for ever and burns, the virus pours and swells
+    Sand *s = sand_create(120, 120, 5); block(s, 60, 119, 60, 119, M_BOUNCY); int up = 0, high = 0;
+    for (int k = 0; k < 6000; k++) { sand_step(s); if (k > 3000 && k % 5 == 0) { bool floor = false; for (int x = 0; x < 120; x++) floor |= sand_type_at(s, x, 119) == M_BOUNCY; up += !floor; } } CHECK(up > 400, "rubber was off the floor %d of 600 times", up);
+    sand_clear(s); block(s, 20, 110, 99, 119, M_BOUNCY); go(s, 600); for (int y = 0; y < 106; y++) for (int x = 0; x < 120; x++) high += sand_type_at(s, x, y) == M_BOUNCY; CHECK(high > 10 && sand_count(s, M_BOUNCY) == 800, "%d of %d balls in the air over a heap", high, sand_count(s, M_BOUNCY));
+    CHECK(reload(s, s) && sand_count(s, M_FIRE) == 0, "load"); go(s, 300); CHECK(sand_count(s, M_BOUNCY) == 800, "rubber caught fire in a load");
+    for (int k = 0; k < 40; k++) { sand_paint(s, 60, 115, 60, 115, 5, M_FIRE); sand_step(s); } go(s, 40); int lit = 0; for (int i = 0; i < s->n; i++) lit += s->cells[i].type == M_BOUNCY && s->cells[i].aux; CHECK(lit > 20, "%d balls burn", lit); CHECK(reload(s, s), "load"); int still = 0; for (int i = 0; i < s->n; i++) still += s->cells[i].type == M_BOUNCY && s->cells[i].aux; CHECK(still > lit / 2, "a load put out %d of %d", lit - still, lit); go(s, 1800); CHECK(sand_count(s, M_BOUNCY) < 100, "%d of 800 balls survive a fire", sand_count(s, M_BOUNCY));
+    for (int g = 0; g < 8; g += 2) { sand_clear(s); sand_set_gravity(s, g); block(s, 58, 58, 62, 62, M_VIRUS); go(s, 60); int mid = 0; for (int y = 58; y <= 62; y++) for (int x = 58; x <= 62; x++) mid += sand_type_at(s, x, y) == M_VIRUS; CHECK(!mid, "virus hangs in the air, gravity %d", g); go(s, 540); int n = sand_count(s, M_VIRUS); CHECK(n > 150 && n < 1700, "25 virus became %d, gravity %d", n, g); }
+    sand_set_gravity(s, 0); sand_clear(s); block(s, 0, 60, 119, 119, M_WATER); block(s, 60, 58, 61, 59, M_VIRUS); go(s, 7200); int left = sand_count(s, M_WATER); CHECK(left > 2400 && left < 7100, "the virus left %d of 7200 water", left); sand_free(s);
+}
 static void skyTest(void) {
     Sand *s = sand_create(120, 120, 1); static uint32_t a[120 * 120], g[4000]; int dark = 0, bright = 0; CHECK(sand_daylight(s) == 0, "night by default"); sand_set_sky(s, 0); CHECK(sand_daylight(s) > .9f, "starts in the morning");
     for (int k = 0; k < 60 * 240; k++) { sand_step(s); if (k % 240) continue; sand_render(s, a, g, false); int v = 0; for (int i = 0; i < 120 * 120; i += 7) v += (int)(a[i] >> 8 & 255); v /= 120 * 120 / 7; dark += v < 25; bright += v > 110; } CHECK(dark > 12 && bright > 25, "a day of %d dark and %d bright frames of 60", dark, bright);
@@ -214,7 +224,7 @@ static void wildTest(void) {                            // anything goes; nobody
     }
 }
 int main(int argc, char **argv) {
-    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"wild", wildTest}};
+    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"lively", livelyTest}, {"wild", wildTest}};
     int ran = 0; for (size_t k = 0; k < sizeof T / sizeof *T; k++) if (argc < 2 || !strcmp(argv[1], T[k].name)) { T[k].run(); ran++; printf("%s: %s\n", T[k].name, fails ? "FAILED" : "ok"); }
     if (!ran) puts("unknown part");
     return fails || !ran;

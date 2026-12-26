@@ -31,26 +31,36 @@ static void growStem(Sand *s, int i) {
     }
 }
 
-/* The virus turns whatever it touches into more of itself, soft things sooner than hard ones, and sends threads through
-   the air. Glass, hot things and acid stop it, frost puts it to sleep, fire runs through it faster than it can grow. */
+/* The virus falls and piles up like sand. It turns whatever it touches into more of itself, soft things sooner than hard
+   ones, and every grain with room beside it splits in two. Glass, metal, hot things and acid stop it, frost puts it to
+   sleep, fire runs through it faster than it can grow. */
 static bool virusProof(int t) { return t == M_GLASS || t == M_METAL || t == M_GOLD || t == M_EDGE || t == M_CLONER || t == M_DRAIN || t == M_ACID || t == M_CRYO; }
 static bool prey(const Sand *s, int j) {
     const Cell *c = &s->cells[j]; int t = c->type;
     if (t == M_EMPTY || t == M_VIRUS || s->temp[j] > 90) return false;
     return !virusProof(t) && MAT[t].cls != GASEOUS && !(MAT[t].fuel && c->aux);
 }
-// `vel` counts how many times it has been passed on. Each time it gets a little weaker, so one speck is good for a crater
-// and not for the whole world. Where there is nothing left to eat it withers.
-#define VIRUS_REACH 45
-static void infect(Sand *s, int i, int nb) {
-    Cell *c = &s->cells[i]; bool food = false; if (c->vel < VIRUS_REACH) for (int k = 0; k < 8 && !food; k += 2) food = prey(s, i + s->d[k]);
-    wake(s, i); if (!food) { if (chance(s, 3)) put(s, i, chance(s, 200) ? M_ASH : M_EMPTY); return; }
-    if (s->temp[i] < -25) return;
-    int t = s->cells[nb].type, tired = c->vel; bool creep = false;      // it creeps over what it feeds on, but does not fill the air
-    if (t == M_EMPTY && s->temp[nb] < 90) { int near = 0; for (int q = 0; q < 8; q++) { near += s->cells[nb + s->d[q]].type == M_VIRUS; creep |= prey(s, nb + s->d[q]); } creep = creep && near <= 2; }
-    if (!creep && !prey(s, nb)) return;
-    if (!chance(s, t ? (uint32_t)(50 / (1 + MAT[t].strength * .8f)) : 22)) return;
-    put(s, nb, M_VIRUS); s->cells[nb].vel = (uint8_t)(tired + 1);
+// `vel` counts how worn out it is: a little more each time it is passed on, a lot more each time it splits. So a speck
+// swells into a heap and digs a crater, but does not take the whole world. With nothing left to do it withers.
+#define VIRUS_REACH 48
+#define VIRUS_SPLIT 8
+static bool infect(Sand *s, int i, int nb) {            // true = it is gone
+    Cell *c = &s->cells[i]; bool food = false; const bool worn = c->vel >= VIRUS_REACH; if (!worn) for (int k = 0; k < 8 && !food; k += 2) food = prey(s, i + s->d[k]);
+    wake(s, i); if (!food && chance(s, 3) && (worn || chance(s, 200))) { put(s, i, chance(s, 200) ? M_ASH : M_EMPTY); return true; }
+    if (worn || s->temp[i] < -25) return false;
+    if (c->vel + VIRUS_SPLIT <= VIRUS_REACH && chance(s, 16)) {         // a buried one pushes its twin out at the top of the heap
+        int j = nb; if (s->cells[j].type == M_VIRUS) { j = i; for (int k = 0; k < 48 && s->cells[j].type == M_VIRUS; k++) j -= s->d[s->g]; }
+        if (s->cells[j].type == M_EMPTY && s->temp[j] < 90) { c->vel += VIRUS_SPLIT; put(s, j, M_VIRUS); s->cells[j].vel = c->vel; }
+    } else if (prey(s, nb) && chance(s, (uint32_t)(60 / (1 + MAT[s->cells[nb].type].strength * .8f)))) { int worse = c->vel + (cls(s, nb) == LIQUID ? 4 : 2); if (worse > VIRUS_REACH) worse = VIRUS_REACH;      // liquids thin it out
+        put(s, nb, M_VIRUS); s->cells[nb].vel = (uint8_t)worse; }
+    return false;
+}
+static void siftVirus(Sand *s, int i) {                 // movePowder() at a steady speed: `vel` is taken
+    const int dg = s->d[s->g]; int j = i;
+    for (int n = 3; n && isOpen(s, j + dg) && !squeezes(s, j, s->g); n--) j += dg;
+    if (j != i) { swapCells(s, i, j); return; }
+    if (canEnter(s, M_VIRUS, i + dg) && !squeezes(s, i, s->g)) { if (chance(s, 600)) swapCells(s, i, i + dg); else wake(s, i); return; }
+    int side = rnd(s) & 1024 ? 1 : 7; if (!tryStep(s, i, M_VIRUS, (s->g + side) & 7)) tryStep(s, i, M_VIRUS, (s->g + 8 - side) & 7);
 }
 
 // Bamboo shoots straight up in stalks two cells wide, each to a height of its own.
@@ -70,20 +80,20 @@ static bool flutter(Sand *s, int i) {                   // leaves take their tim
     if (chance(s, 640) && s->cells[j].type == M_EMPTY) { swapCells(s, i, j); return true; }
     return false;
 }
-// Rubber: `aux` counts the cells fallen, or with the top bit set the cells still to rise.
+// Rubber: `vel` counts the cells fallen, or with the top bit set the cells still to rise. (`aux` is for burning.)
 static void bounce(Sand *s, int i) {
-    Cell *c = &s->cells[i]; const int dg = s->d[s->g]; int h = c->aux & 127, j = i;
-    if (c->aux & 128) {
+    Cell *c = &s->cells[i]; const int dg = s->d[s->g]; int h = c->vel & 127, j = i;
+    if (c->vel & 128) {
         for (int n = 1 + h / 9; n && h && isOpen(s, j - dg); n--, h--) j -= dg;
         if (chance(s, 300)) { int q = j + s->d[(s->g + (c->tag & 1 ? 2 : 6)) & 7]; if (isOpen(s, q)) j = q; else c->tag ^= 1; }
-        c->aux = j != i && h ? (uint8_t)(128 | h) : 0; if (j != i) swapCells(s, i, j); else wake(s, i);
+        c->vel = j != i && h ? (uint8_t)(128 | h) : 0; if (j != i) swapCells(s, i, j); else wake(s, i);
         return;
     }
     for (int n = 1 + h / 9; n && isOpen(s, j + dg); n--) { j += dg; if (h < 120) h++; }
-    if (j != i) { c->aux = (uint8_t)h; swapCells(s, i, j); return; }
-    c->aux = 0; if (!isOpen(s, i - dg)) { movePowder(s, i, false); return; }
-    wake(s, i); h = h * 7 / 8; if (h < 4) h = chance(s, 30) ? 6 + (int)(rnd(s) >> 11) % 14 : 0;     // it never quite sits still
-    if (h) c->aux = (uint8_t)(128 | h); else movePowder(s, i, false);
+    if (j != i) { c->vel = (uint8_t)h; swapCells(s, i, j); return; }
+    c->vel = 0; if (!isOpen(s, i - dg)) { movePowder(s, i, false); return; }
+    wake(s, i); h = h * 7 / 8; if (h < 14) h = 12 + (int)(rnd(s) >> 11) % 22;      // it never sits still
+    c->vel = (uint8_t)(128 | h);
 }
 static void flyRocket(Sand *s, int i) {                 // `aux`: ticks until it bursts
     static const uint8_t COLOR[4] = {M_FIRE, M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE};

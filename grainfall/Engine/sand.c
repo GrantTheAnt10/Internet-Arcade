@@ -112,7 +112,7 @@ static const Mat MAT[M_COUNT] = {
     [M_CLONER]       = {"Cloner",    STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    204,162,20, 10},
     [M_DRAIN]        = {"Drain",     STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    92, 40, 128,10},
     [M_BLOCK]        = {"Masonry",   STATIC,  0,  0,  0,                       3,    .02f, .003f,  ROOM,  0,   0,   0,    200,170,90, 0},
-    [M_VIRUS]        = {"Virus",     STATIC,  0,  0,  0,                       .3f,  .08f, .004f,  ROOM,  140, 30,  900,  150,92, 226,40},
+    [M_VIRUS]        = {"Virus",     POWDER,  78, 0,  0,                       .3f,  .08f, .004f,  ROOM,  140, 30,  900,  150,92, 226,40},
     [M_SEED]         = {"Seeds",     POWDER,  60, 0,  0,                       .1f,  .08f, .004f,  ROOM,  0,   0,   0,    206,150,84, 44},
     [M_SOIL]         = {"Soil",      POWDER,  84, 0,  0,                       .3f,  .06f, .002f,  ROOM,  0,   0,   0,    104,68, 42, 26},
     [M_LEAF]         = {"Leaves",    POWDER,  8,  0,  0,                       .05f, .06f, .004f,  ROOM,  200, 16,  750,  122,196,58, 60},
@@ -124,7 +124,7 @@ static const Mat MAT[M_COUNT] = {
     [M_WAX]          = {"Wax",       STATIC,  0,  0,  0,                       .4f,  .16f, .003f,  ROOM,  0,   0,   0,    240,228,196,8},
     [M_MOLTEN_WAX]   = {"Hot wax",   LIQUID,  42, 30, 0,                       .3f,  .14f, .002f,  95,    260, 250, 620,  250,214,132,18},
     [M_VAPOR]        = {"Acid fumes",GASEOUS, 1,  0,  ACIDPROOF,               0,    .03f, .004f,  120,   0,   0,   0,    132,206,74, 26},
-    [M_BOUNCY]       = {"Bouncy",    POWDER,  70, 0,  0,                       .3f,  .05f, .003f,  ROOM,  0,   0,   0,    238,52, 146,40},
+    [M_BOUNCY]       = {"Bouncy",    POWDER,  70, 0,  0,                       .3f,  .05f, .003f,  ROOM,  230, 240, 950,   238,52, 146,40},
     [M_FIREWORK]     = {"Fireworks", POWDER,  72, 0,  0,                       .1f,  .1f,  .002f,  ROOM,  0,   0,   0,    232,64, 110,0},
     [M_BLUE_FIRE]    = {"Blue flame",GASEOUS, 1,  0,  ACIDPROOF,               0,    .24f, 0,      1800,  0,   0,   0,    60, 130,255,0},
     [M_VIOLET_FIRE]  = {"Violet fire",GASEOUS,1,  0,  ACIDPROOF,               0,    .2f,  0,      900,   0,   0,   0,    190,60, 255,0},
@@ -593,7 +593,7 @@ static void updateCell(Sand *s, int i) {
         if (nt == M_WATER || nt == M_BRINE) { c->aux = 0; s->temp[i] = 60; s->temp[nb] += 60; heatUp(s, nb); return; }
         if (nt == M_EMPTY && chance(s, t == M_COAL ? 120 : 260)) spawn(s, nb, M_FIRE);
         if (t == M_FUSE && c->aux < 9) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_FUSE) ignite(s, i + s->d[k]);
-        if (t == M_VIRUS || t == M_SAWDUST || t == M_THERMITE) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == t && chance(s, 160)) ignite(s, i + s->d[k]);
+        if (t == M_VIRUS || t == M_SAWDUST || t == M_THERMITE || t == M_BOUNCY) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == t && chance(s, 160)) ignite(s, i + s->d[k]);
         if (--c->aux == 0) {
             if (t == M_COAL || (woody(t) && chance(s, 250))) put(s, i, M_ASH);
             else spawn(s, i, chance(s, 400) ? M_SMOKE : M_FIRE);
@@ -631,7 +631,7 @@ static void updateCell(Sand *s, int i) {
         }
         if (nt == M_WATER && chance(s, 700)) { growPlant(s, i, nb); for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_WATER && chance(s, 300)) { growPlant(s, i, i + s->d[k]); break; } }
         return;
-    case M_VIRUS: if (!c->aux) infect(s, i, nb); return;
+    case M_VIRUS: if (c->aux || !infect(s, i, nb)) siftVirus(s, i); return;
     case M_BAMBOO: if (!c->aux) growBamboo(s, i); return;
     case M_SEED: if (sprout(s, i)) return; break;
     case M_LEAF: if (flutter(s, i)) return; break;
@@ -896,6 +896,7 @@ void sand_save(const Sand *s, uint8_t *o) {
         int i = at(s, x, y); int T = (int)lrintf(fmaxf(-300, fminf(8000, s->temp[i])));
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
         if (s->cells[i].type == M_VIRUS) o[2 * n + k] |= (uint8_t)((s->cells[i].vel > 49 ? 7 : (s->cells[i].vel + 7) / 8) << 5);      // how worn out it is
+        if (s->cells[i].type == M_BOUNCY && s->cells[i].aux) o[2 * n + k] |= 32;       // really burning: older scenes kept its bounce there
         o[3 * n + k] = (uint8_t)T; o[4 * n + k] = (uint8_t)((unsigned)T >> 8);
     }
     // grains in mid-air (a blast, a vortex) are saved in the nearest free cell
@@ -907,7 +908,7 @@ void sand_save(const Sand *s, uint8_t *o) {
                 size_t j = (size_t)(y * s->w + x);
                 if (o[j] != M_EMPTY) continue;
                 int T = (int)lrintf(fmaxf(-300, fminf(8000, p->temp)));
-                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = (uint8_t)((p->c.tag & 31) | (p->c.type == M_VIRUS ? 7 << 5 : 0));
+                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = (uint8_t)((p->c.tag & 31) | (p->c.type == M_VIRUS ? 7 << 5 : p->c.type == M_BOUNCY && p->c.aux ? 32 : 0));
                 o[3 * n + j] = (uint8_t)T; o[4 * n + j] = (uint8_t)((unsigned)T >> 8);
                 done = true; break;
             }
@@ -924,6 +925,7 @@ bool sand_load(Sand *s, const uint8_t *p, size_t len) {
         if (!inside(s, x + ox, y + oy) || p[k] == M_EDGE || p[k] >= M_COUNT) continue;
         int i = at(s, x + ox, y + oy);
         s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0}; if (p[k] == M_VIRUS) s->cells[i].vel = (uint8_t)((p[2 * n + k] >> 5) * 8);
+        if (p[k] == M_BOUNCY && !(p[2 * n + k] & 32)) s->cells[i].aux = 0;
         s->temp[i] = (float)(int16_t)(p[3 * n + k] | p[4 * n + k] << 8);
     }
     loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy);
