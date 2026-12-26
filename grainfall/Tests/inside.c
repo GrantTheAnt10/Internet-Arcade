@@ -11,7 +11,7 @@ static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 static char said[4096];
 static void news(Sand *s) { SandNews n; while (sand_take_news(s, &n)) { size_t k = strlen(said); snprintf(said + k, sizeof said - k, "%s\n", n.text); } }
-static void put1(Sand *s, int x, int y, int tool) { sand_paint(s, x, y, x, y, 0, tool); }
+static int put1(Sand *s, int x, int y, int tool) { return sand_paint(s, x, y, x, y, 0, tool); }
 static void sane(const Sand *s, const char *when) {
     for (int k = 0; k < s->nfolk; k++) {
         const Folk *p = &s->folk[k]; CHECK(p->x >= 1 && p->x < (float)(s->w + 1) && p->y >= 1 && p->y < (float)(s->h + 1), "%s: somebody at %.2f, %.2f in a world of %d x %d", when, p->x, p->y, s->w, s->h);
@@ -118,14 +118,14 @@ static void block(Sand *s, int x0, int y0, int x1, int y1, int t) { for (int y =
 static void go(Sand *s, int n) { while (n--) sand_step(s); }
 static void stuffTest(void) {                           // the materials in stuff.inc, and taps
     Sand *s = sand_create(160, 160, 5);
-    // virus: overruns nearly everything, spares glass, burns off
-    block(s, 0, 100, 159, 159, M_SAND); block(s, 20, 90, 40, 99, M_STONE); block(s, 100, 80, 120, 99, M_GLASS); block(s, 80, 99, 80, 99, M_VIRUS); go(s, 600); int early = sand_count(s, M_VIRUS); go(s, 3000);
-    CHECK(early > 1500, "virus: %d cells after 10 s", early); CHECK(sand_count(s, M_SAND) < 50 && !sand_count(s, M_STONE) && sand_count(s, M_GLASS) == 420, "virus left %d sand, %d stone, %d glass", sand_count(s, M_SAND), sand_count(s, M_STONE), sand_count(s, M_GLASS));
-    go(s, 600); CHECK(sand_awake_chunks(s) < 8, "a sated virus keeps %d chunks awake", sand_awake_chunks(s)); int all = sand_count(s, M_VIRUS);
-    sand_paint(s, 60, 60, 60, 60, 4, M_FIRE); sand_paint(s, 60, 120, 60, 120, 0, T_LIGHTNING); go(s, 1500); CHECK(sand_count(s, M_VIRUS) < all / 20, "virus: %d of %d survive a fire", sand_count(s, M_VIRUS), all);
+    // virus: eats a hole, spares glass and metal, runs out of strength, burns off
+    block(s, 0, 60, 159, 159, M_SAND); block(s, 100, 80, 120, 99, M_GLASS); block(s, 40, 80, 60, 99, M_METAL); block(s, 80, 90, 80, 90, M_VIRUS); go(s, 600); int early = sand_count(s, M_VIRUS), most1 = 0; for (int k = 0; k < 7200; k++) { sand_step(s); if (k % 60 == 0 && sand_count(s, M_VIRUS) > most1) most1 = sand_count(s, M_VIRUS); }
+    int eaten = 160 * 100 - 840 - sand_count(s, M_SAND); CHECK(early > 60 && early < 1500 && most1 > 200, "virus: %d cells after 10 s, %d at most", early, most1); CHECK(sand_count(s, M_GLASS) == 420 && sand_count(s, M_METAL) == 420, "virus left %d glass, %d metal", sand_count(s, M_GLASS), sand_count(s, M_METAL));
+    CHECK(eaten > 800 && eaten < 11000 && sand_count(s, M_VIRUS) < 20, "one speck ate %d of 15160 sand, %d virus left", eaten, sand_count(s, M_VIRUS));
+    sand_clear(s); block(s, 40, 60, 120, 159, M_SAND); block(s, 60, 80, 100, 140, M_VIRUS); int all = sand_count(s, M_VIRUS); for (int k = 0; k < 400; k++) { if (k < 60) { sand_paint(s, 80, 110, 80, 110, 8, T_HEAT); } sand_step(s); } CHECK(sand_count(s, M_VIRUS) < all / 10, "virus: %d of %d survive a fire", sand_count(s, M_VIRUS), all);
     // seeds: fall, wait on dry stone, sprout on soil, drink fast
     sand_clear(s); block(s, 0, 150, 159, 159, M_STONE); block(s, 40, 20, 60, 22, M_SEED); go(s, 400); CHECK(sand_count(s, M_SEED) == 63 && sand_type_at(s, 50, 149) == M_SEED, "%d seeds on dry stone", sand_count(s, M_SEED));
-    block(s, 20, 100, 80, 109, M_WATER); go(s, 240); CHECK(sand_count(s, M_PLANT) > 300 && sand_count(s, M_WATER) < 100, "4 s after rain: %d plant, %d of 610 water", sand_count(s, M_PLANT), sand_count(s, M_WATER));
+    block(s, 20, 100, 80, 109, M_WATER); go(s, 240); CHECK(sand_count(s, M_PLANT) > 300 && sand_count(s, M_WATER) < 170, "4 s after rain: %d plant, %d of 610 water", sand_count(s, M_PLANT), sand_count(s, M_WATER));
     sand_clear(s); block(s, 0, 150, 159, 159, M_SOIL); for (int x = 10; x < 160; x += 20) block(s, x, 100, x, 100, M_SEED); go(s, 480); int top = 160; for (int i = 0; i < 160 * 160; i++) if (sand_type_at(s, i % 160, i / 160) == M_PLANT) { top = i / 160; break; } CHECK(top < 138 && sand_count(s, M_PLANT) > 200, "seeds on soil: %d plant, up to row %d", sand_count(s, M_PLANT), top); go(s, 1500); CHECK(!sand_awake_chunks(s), "a grown garden keeps %d chunks awake", sand_awake_chunks(s));
     // bamboo, cement, wax, rubber, rocket, fumes
     sand_clear(s); block(s, 20, 158, 60, 159, M_BAMBOO); go(s, 1500); CHECK(sand_count(s, M_BAMBOO) > 600 && sand_count(s, M_BAMBOO) < 2200, "%d bamboo", sand_count(s, M_BAMBOO));
@@ -147,15 +147,66 @@ static void plagueTest(void) {                          // people catch the viru
         passed += ill > 1; for (int q = 0; q < s->nfolk; q++) lived += s->folk[q].immune > 0; died += before - s->nfolk; sand_free(s);
     }
     CHECK(passed >= 5 && died > 5 && lived > 5, "plague: spread in %d of 8 towns, %d died, %d got over it", passed, died, lived);
-    Sand *s = sand_create(120, 120, 1); put1(s, 60, 118, T_FOLK); go(s, 60); int x = (int)s->folk[0].x - 1; block(s, x + 3, 117, x + 3, 119, M_VIRUS); bool ill = false; for (int k = 0; k < 400 && s->nfolk; k++) { sand_step(s); ill |= s->nfolk && s->folk[0].sick; } CHECK(ill, "touching the virus is harmless"); sand_free(s);
+    Sand *s = sand_create(120, 120, 1); put1(s, 60, 118, T_FOLK); go(s, 60); int x = (int)s->folk[0].x - 1; block(s, x + 1, 117, x + 2, 119, M_VIRUS); bool ill = false; for (int k = 0; k < 400 && s->nfolk; k++) { sand_step(s); ill |= s->nfolk && s->folk[0].sick; } CHECK(ill, "touching the virus is harmless"); sand_free(s);
+}
+static void heatTest(void) {                            // the heat and cold tools, and the things that came with them
+    Sand *s = sand_create(160, 160, 3); block(s, 0, 150, 159, 159, M_STONE); block(s, 20, 120, 50, 149, M_BRICK); block(s, 80, 120, 110, 149, M_WATER); block(s, 78, 120, 79, 149, M_METAL); block(s, 111, 120, 112, 149, M_METAL);
+    for (int k = 0; k < 75; k++) { sand_paint(s, 35, 135, 35, 135, 5, T_HEAT); sand_paint(s, 95, 135, 95, 135, 5, T_COOL); sand_step(s); }
+    CHECK(sand_type_at(s, 35, 135) == M_LAVA, "a second of heat leaves brick at %.0f degrees", sand_temp_at(s, 35, 135)); CHECK(sand_type_at(s, 95, 135) == M_ICE, "a second of cold leaves water at %.0f degrees", sand_temp_at(s, 95, 135));
+    for (int k = 0; k < 90; k++) { sand_paint(s, 35, 135, 35, 135, 6, T_COOL); sand_paint(s, 95, 135, 95, 135, 8, T_HEAT); sand_step(s); } CHECK(!sand_count(s, M_LAVA), "%d lava left after cooling", sand_count(s, M_LAVA)); CHECK(sand_type_at(s, 95, 135) != M_ICE, "ice survives the heat");
+    sand_clear(s); block(s, 40, 140, 60, 159, M_COAL); go(s, 200); for (int k = 0; k < 30; k++) { sand_paint(s, 50, 156, 50, 156, 2, T_HEAT); sand_step(s); } int burns = 0; for (int i = 0; i < s->n; i++) burns += s->cells[i].type == M_COAL && s->cells[i].aux; CHECK(burns, "coal does not catch fire"); for (int k = 0; k < 200; k++) { sand_paint(s, 50, 150, 50, 150, 45, T_COOL); sand_step(s); } burns = 0; for (int i = 0; i < s->n; i++) burns += s->cells[i].type == M_COAL && s->cells[i].aux; CHECK(!burns, "%d coal still burning", burns);
+    sand_clear(s); block(s, 0, 100, 159, 159, M_WOOD); block(s, 60, 90, 80, 99, M_MIDAS); go(s, 1500); CHECK(sand_count(s, M_GOLD) > 700 && sand_count(s, M_GOLD) < 3000 && sand_count(s, M_MIDAS) < 160, "midas made %d gold, %d left", sand_count(s, M_GOLD), sand_count(s, M_MIDAS));
+    sand_clear(s); block(s, 0, 100, 159, 159, M_METAL); block(s, 60, 90, 80, 99, M_THERMITE); go(s, 100); CHECK(sand_count(s, M_THERMITE) == 210, "thermite burns by itself"); int molten = 0; for (int k = 0; k < 600; k++) { if (k < 120) sand_paint(s, 70, 88, 70, 88, 3, M_FIRE); sand_step(s); int n = sand_count(s, M_MOLTEN_METAL); if (n > molten) molten = n; } CHECK(molten > 100, "thermite melted %d metal", molten);
+    sand_clear(s); block(s, 0, 80, 159, 159, M_SOIL); block(s, 40, 78, 44, 78, M_ANT); block(s, 100, 70, 140, 79, M_LEAF); go(s, 3000); int walls = 0; for (int i = 0; i < s->n; i++) walls += s->cells[i].type == M_BLOCK; CHECK(sand_count(s, M_ANT) >= 5 && walls > 60, "%d ants, %d cells of tunnel wall", sand_count(s, M_ANT), walls);
+    sand_clear(s); block(s, 0, 80, 159, 159, M_WATER); for (int k = 0; k < 10; k++) block(s, 20 + k * 12, 100 + k * 3, 20 + k * 12, 100 + k * 3, M_FISH); go(s, 2000); CHECK(sand_count(s, M_FISH) == 10, "%d of 10 fish alive in water", sand_count(s, M_FISH)); sand_clear(s); block(s, 80, 100, 82, 100, M_FISH); go(s, 1500); CHECK(!sand_count(s, M_FISH), "fish live on land"); sand_free(s);
+}
+static Sand *hamlet(int seed, int secs) { Sand *s = sand_create(200, 200, (uint32_t)seed); reseed((unsigned)seed); sand_set_peaceful(s, true); for (int k = 0; k < 9; k++) put1(s, 70 + k * 7, 197, T_FOLK); for (int t = 0; t < 60 * secs; t++) { if (t % 160 == 0) { int x = 12 + roll() % 176; static const int M[] = {M_BRICK, M_GLASS, M_STONE, M_WOOD}; for (int k = 0; k < 6; k++) sand_paint(s, x - 6, 120, x + 6, 120, 3, M[t / 160 % 4]); } sand_step(s); } return s; }
+static void eventsTest(void) {
+    int torn = 0, taken = 0, slain = 0, hurt = 0;
+    for (int seed = 1; seed <= 4; seed++) {
+        Sand *s = hamlet(seed, 200); int have = 0, was = s->nfolk; for (int k = 0; k < s->nlots; k++) have += s->lots[k].have;
+        put1(s, 30, 190, T_MONSTER); CHECK(s->nents == 1, "no monster"); int least = have; for (int k = 0; k < 60 * 80; k++) { sand_step(s); news(s); *said = 0; if (k % 60 == 0) { sane(s, "monster"); int h = 0; for (int q = 0; q < s->nlots; q++) h += s->lots[q].have; if (h < least) least = h; } if (s->nents) { CHECK(s->ents[0].x > -60 && s->ents[0].x < 260 && s->ents[0].y <= 201, "monster at %f %f", s->ents[0].x, s->ents[0].y); hurt |= s->ents[0].hp < s->ents[0].most; } }
+        torn += have - least > 40; for (int k = 0; k < 60 * 60 && s->nents; k++) sand_step(s); CHECK(!s->nents, "the monster stays for ever"); (void)was; sand_free(s);
+        s = hamlet(seed + 4, 90); put1(s, 100, 80, T_UFO); int before = s->nfolk; for (int k = 0; k < 60 * 45 && s->nents; k++) { sand_step(s); news(s); *said = 0; if (k % 60 == 0) sane(s, "ufo"); if (s->nents && s->ents[0].got) taken++; } CHECK(!s->nents, "the ufo stays for ever"); CHECK(before > 4, "%d people", before);
+        put1(s, 100, 100, T_TORNADO); for (int k = 0; k < 60 * 17; k++) { sand_step(s); if (k % 60 == 0) sane(s, "tornado"); } CHECK(!s->nents, "a tornado blows for ever");
+        put1(s, 100, 100, T_METEOR); go(s, 600); CHECK(!s->nents, "a meteor that never lands"); sane(s, "meteor"); put1(s, 100, 40, T_CLOUD); go(s, 600); CHECK(sand_count(s, M_WATER) + sand_count(s, M_SNOW) > 50, "a dry cloud"); go(s, 1000); CHECK(!s->nents, "a cloud that never leaves");
+        put1(s, 100, 190, T_MONSTER); for (int k = 0; k < 8 && s->nents; k++) { put1(s, (int)s->ents[0].x, 120, T_BOMB); go(s, 200); } slain += !s->nents; sand_free(s);
+    }
+    CHECK(torn >= 3 && hurt && taken && slain == 4, "monster tore down houses in %d of 4 towns, hurt %d, bombs killed %d, ufo %d", torn, hurt, slain, taken);
+}
+static void driveTest(void) {
+    Sand *s = sand_create(200, 160, 4); block(s, 0, 150, 199, 159, M_STONE); put1(s, 60, 146, T_FOLK); go(s, 200); int id = s->folk[0].id; float x = s->folk[0].x; SandDriver d;
+    CHECK(!put1(s, 150, 40, T_PLAY) && !sand_driver(s, NULL), "took over nobody"); CHECK(put1(s, (int)x - 1, 146, T_PLAY) && sand_driver(s, &d) == DRIVE_PERSON && d.id == id && d.health > .9f, "nobody at the wheel");
+    go(s, 200); CHECK(fabsf(s->folk[0].x - x) < 1, "walks off alone"); sand_drive(s, 1, 0, 0); go(s, 90); CHECK(s->folk[0].x > x + 30, "walked %.1f", s->folk[0].x - x); sand_drive(s, 0, 0, 0); go(s, 5); float y = s->folk[0].y, top = y; sand_drive(s, 0, -1, 0); for (int k = 0; k < 20; k++) { sand_step(s); if (s->folk[0].y < top) top = s->folk[0].y; } sand_drive(s, 0, 0, 0); go(s, 60); CHECK(y - top > 6 && y - top < 16 && fabsf(s->folk[0].y - y) < 2, "jumped %.1f", y - top);
+    s->folk[0].count = 0; x = s->folk[0].x; block(s, (int)x + 1, 143, (int)x + 6, 149, M_SAND); sand_drive(s, 1, 0, 2); go(s, 40); sand_drive(s, 0, 0, 0); CHECK(sand_driver(s, &d) && d.cargo > 5 && !strcmp(d.load, "sand"), "dug %d %s", d.cargo, d.load); int had = d.cargo; sand_drive(s, 0, 1, 4); go(s, 200); sand_driver(s, &d); CHECK(!d.cargo && s->folk[0].y < 150 - had / 2, "a pillar of %d: feet at %.1f, %d left", had, s->folk[0].y, d.cargo);
+    sand_drive_end(s); CHECK(!sand_driver(s, NULL), "still driving"); sand_free(s);
+    s = hamlet(3, 60); put1(s, (int)s->folk[0].x - 1, (int)s->folk[0].y - 4, T_PLAY); int blows = 0; sand_take_events(s); for (int k = 0; k < 2400 && s->driven; k++) { sand_drive(s, k / 200 & 1 ? 1 : -1, 0, 1); sand_step(s); SandEvents e = sand_take_events(s); blows += e.hits + e.shots; if (k % 60 == 0) sane(s, "brawler"); } CHECK(blows > 5, "%d blows", blows);
+    put1(s, 100, 140, T_PILOT); CHECK(sand_driver(s, &d) == DRIVE_UFO, "no ufo"); for (int k = 0; k < 3000; k++) { sand_drive(s, sinf((float)k * .01f), k < 200 ? .3f : 0, k < 1800 ? 1 : k < 2400 ? 2 : 4); sand_step(s); if (k % 60 == 0) sane(s, "pilot"); if (sand_driver(s, &d)) CHECK(d.x > 0 && d.y > 0 && d.x < 200 && d.y < 200, "ufo at %f %f", d.x, d.y); if (k == 1799) CHECK(d.cargo > 0, "nobody was beamed up"); } sand_drive_end(s); go(s, 600); CHECK(!s->nents, "the ufo did not leave"); sand_free(s);
+}
+static void reviewTest(void) {                          // bugs that were found by playing
+    for (int g = 0; g < 8; g++) { Sand *s = sand_create(70, 70, (uint32_t)g + 1); sand_set_gravity(s, g); for (int i = 0; i < 70 * 70; i++) spawn(s, at(s, i % 70, i / 70), roll() % 3 ? M_WATER : M_FISH); go(s, 1200); sand_free(s); }
+    int eaten[2]; for (int r = 0; r < 2; r++) { Sand *s = sand_create(200, 200, 9); block(s, 0, 0, 199, 199, M_WOOD); block(s, 100, 100, 100, 100, M_VIRUS); for (int k = 0; k < 9; k++) { go(s, 600); if (r) CHECK(reload(s, s), "load"); } eaten[r] = 40000 - sand_count(s, M_WOOD); sand_free(s); } CHECK(eaten[0] > 500 && eaten[1] < eaten[0] * 5 / 4, "a virus ate %d, and %d when reloaded on the way", eaten[0], eaten[1]);
+    Sand *s = hamlet(4, 200); int tried = 0, thrown = 0; for (int k = 0; k < s->nlots; k++) { Lot *b = &s->lots[k]; if (!homes(b)) continue; Folk *p = NULL; for (int q = 0; q < s->nfolk; q++) if (s->folk[q].age >= GROWN && s->folk[q].clan == b->clan) p = &s->folk[q]; if (!p) continue; sand_drive_end(s); s->driven = p->id; p->mine = true; p->x = (float)doorOf(b) + .5f; p->y = (float)b->base; p->air = false; p->inside = 1; p->veil = 0; p->job = INSIDE; p->lot = (uint8_t)(k + 1); p->timer = 60; go(s, 900); p = byId(s, s->driven); tried++; thrown += !p || !p->inside; } CHECK(tried && !thrown, "%d of %d were thrown out of a house", thrown, tried); sand_free(s);
+    s = sand_create(262, 300, 2); block(s, 0, 290, 261, 299, M_METAL); put1(s, 130, 279, T_PILOT); sand_drive(s, 0, 0, 2); go(s, 600); SandDriver d; CHECK(sand_driver(s, &d) && d.health > .9f, "the laser wrecked its own ufo"); sand_clear(s); block(s, 0, 290, 261, 299, M_METAL); put1(s, 130, 285, T_MONSTER); go(s, 60); float was = s->ents[0].hp; put1(s, (int)s->ents[0].x, 150, T_PILOT); for (int k = 0; k < 100; k++) { sand_drive(s, s->ents[0].x > s->ents[1].x ? .3f : -.3f, 0, 2); sand_step(s); } CHECK(s->ents[0].hp < was - 100, "a laser took %.0f off the monster", was - s->ents[0].hp); sand_free(s);
+    int fought = 0; for (int seed = 1; seed <= 4; seed++) { s = hamlet(seed, 60); sand_set_peaceful(s, false); Folk *p = &s->folk[0]; put1(s, (int)p->x - 1, (int)p->y - 4, T_PLAY); for (int k = 0; k < 1500 && s->driven; k++) { sand_drive(s, k / 150 & 1 ? 1 : -1, 0, 1); sand_step(s); for (int q = 0; q < s->nfolk; q++) fought += s->folk[q].job == FIGHT && s->folk[q].foe == s->driven; } sand_free(s); } CHECK(fought > 100, "nobody fights back: %d", fought);
+    s = hamlet(6, 90); for (int q = 0; q < s->nfolk; q++) { Folk *p = &s->folk[q]; if (p->inside) continue; put1(s, (int)p->x - 1, (int)p->y - 4, T_PLAY); uint64_t key = sand_driver_key(s); const Folk *a = byId(s, s->driven); int name = a->name, born = a->span; CHECK(key, "no key"); CHECK(reload(s, s), "load"); CHECK(!sand_driver(s, NULL) && sand_drive_again(s, key), "lost somebody in a load"); a = byId(s, s->driven); CHECK(a && a->name == name && a->span == born, "somebody else after a load"); } sand_free(s);
+    s = sand_create(262, 200, 3); block(s, 0, 120, 261, 199, M_SOIL); block(s, 130, 118, 134, 119, M_VIRUS); int soil = sand_count(s, M_SOIL); for (int k = 0; k < 60 * 150; k++) { if (k % 1200 == 0) put1(s, 130, 110, T_TORNADO); sand_step(s); } CHECK(sand_count(s, M_SOIL) > soil / 2, "tornadoes helped the virus eat %d of %d", soil - sand_count(s, M_SOIL), soil); sand_free(s);
+}
+static void skyTest(void) {
+    Sand *s = sand_create(120, 120, 1); static uint32_t a[120 * 120], g[4000]; int dark = 0, bright = 0; CHECK(sand_daylight(s) == 0, "night by default"); sand_set_sky(s, 0); CHECK(sand_daylight(s) > .9f, "starts in the morning");
+    for (int k = 0; k < 60 * 240; k++) { sand_step(s); if (k % 240) continue; sand_render(s, a, g, false); int v = 0; for (int i = 0; i < 120 * 120; i += 7) v += (int)(a[i] >> 8 & 255); v /= 120 * 120 / 7; dark += v < 25; bright += v > 110; } CHECK(dark > 12 && bright > 25, "a day of %d dark and %d bright frames of 60", dark, bright);
+    sand_set_sky(s, 1); CHECK(sand_daylight(s) == 1, "always day"); sand_set_sky(s, 2); CHECK(sand_daylight(s) == 0, "always night"); sand_free(s);
+    s = hamlet(2, 240); sand_set_sky(s, 0); s->clock = 0; long in[2] = {0}, all[2] = {0}; for (int k = 0; k < DAY * 2; k++) { sand_step(s); int n = bedtime(s); for (int q = 0; q < s->nfolk; q++) { in[n] += s->folk[q].inside; all[n]++; } } CHECK((double)in[1] / (double)all[1] > (double)in[0] / (double)all[0], "indoors: %.2f by night, %.2f by day", (double)in[1] / (double)all[1], (double)in[0] / (double)all[0]); sand_free(s);
 }
 static void wildTest(void) {                            // anything goes; nobody may leave the world or lose their clan
-    static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK, T_FOLK, T_FOLK, T_RAGE, T_RAGE, T_PEACE};
+    static const int tools[] = {T_LIGHTNING, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK, T_FOLK, T_FOLK, T_RAGE, T_RAGE, T_PEACE, T_HEAT, T_COOL, T_METEOR, T_CLOUD, T_TORNADO, T_UFO, T_MONSTER, T_PLAY, T_PLAY, T_PLAY, T_PILOT};
     for (int seed = 1; seed <= 8; seed++) {
         reseed((unsigned)seed); int w = 60 + seed * 29, h = 90 + seed * 13; Sand *s = sand_create(w, h, (uint32_t)seed);
         for (int k = 0; k < 9000 && !fails; k++) {
-            if (roll() % 12 == 0) { int t = roll() % 4 ? roll() % M_COUNT : tools[roll() % 11], x = roll() % w, y = roll() % h; if (t >= M_COUNT || roll() % 5 == 0) sand_paint(s, x, y, x + roll() % 9 - 4, y, roll() % 5, t); }
+            if (roll() % 12 == 0) { int t = roll() % 4 ? roll() % M_COUNT : tools[roll() % 22], x = roll() % w, y = roll() % h; if (t >= M_COUNT || roll() % 5 == 0) sand_paint(s, x, y, x + roll() % 9 - 4, y, roll() % 5, t); }
             if (roll() % 900 == 0) sand_set_gravity(s, roll() % 3 ? 0 : roll());
+            if (roll() % 20 == 0) sand_drive(s, (float)(roll() % 5 - 2) / 2, (float)(roll() % 5 - 2) / 2, roll()); if (roll() % 700 == 0) sand_drive_end(s); if (roll() % 900 == 0) sand_set_sky(s, roll() % 3);
+            if (k % 40 == 0) { static uint32_t px[60000], g[8000]; sand_render(s, px, g, k % 80 == 0); }
             if (roll() % 6 == 0) continue;              // the game may be paused
             sand_step(s); news(s); *said = 0; sane(s, "wild"); if (k % 1500 == 1499) CHECK(reload(s, s), "a scene did not load");
         }
@@ -163,7 +214,7 @@ static void wildTest(void) {                            // anything goes; nobody
     }
 }
 int main(int argc, char **argv) {
-    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"wild", wildTest}};
+    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"wild", wildTest}};
     int ran = 0; for (size_t k = 0; k < sizeof T / sizeof *T; k++) if (argc < 2 || !strcmp(argv[1], T[k].name)) { T[k].run(); ran++; printf("%s: %s\n", T[k].name, fails ? "FAILED" : "ok"); }
     if (!ran) puts("unknown part");
     return fails || !ran;

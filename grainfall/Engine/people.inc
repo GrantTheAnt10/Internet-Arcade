@@ -169,7 +169,17 @@ static const Weapon WEAPON[AGE_COUNT] = {
 static bool shoots(const Sand *s, const Folk *p) { int a = s->clans[p->clan].age; return WEAPON[a].speed > 0 && (a >= AGE_CITY || p->look >> 5 & 1); }        // before gunpowder only half of them carry a bow
 
 static void letGo(Folk *p, int job, int timer) { p->job = (uint8_t)job; p->timer = (int16_t)timer; p->foe = 0; p->tx = (int16_t)p->x; p->ladder = p->climb = false; }
+// The player is hitting people: whoever sees it joins in or runs.
+static void provoke(Sand *s, Folk *p, Folk *f) {
+    for (int k = 0; k < s->nfolk; k++) {
+        Folk *q = &s->folk[k]; if (q == p || q->clan != f->clan || q->inside || q->rest || q->warrior || q->veil || q->job == FIGHT) continue;
+        if ((fabsf(q->x - p->x) > 30 || fabsf(q->y - p->y) > 30) && (fabsf(q->x - f->x) > 30 || fabsf(q->y - f->y) > 30)) continue;
+        if (!s->peaceful && fabsf(q->x - p->x) < 55 && q->age >= GROWN && q->hp > 30 && (q->trait == BRAVE || q->trait == HOTHEAD || (q == f && q->trait != COWARD))) { letGo(q, FIGHT, 700); q->foe = p->id; q->anger = 90; }
+        else { letGo(q, FLEE, 160); q->face = q->x > p->x ? 1 : -1; }
+    }
+}
 static void strike(Sand *s, Folk *p, Folk *f, float dmg, float push) {
+    if (p->mine) provoke(s, p, f);
     int dir = f->x >= p->x ? 1 : -1; p->face = (int8_t)dir; p->swing = 10;
     if (leads(s, f)) dmg *= .6f;
     if (f->trait == BRAVE) dmg *= .85f;
@@ -188,6 +198,7 @@ static void shoot(Sand *s, Folk *p, const Folk *f) {
     p->face = dx > 0 ? 1 : -1; p->swing = 8; p->reload = (uint8_t)(w->slow + (int)(rnd(s) >> 9 & 15)); s->ev.shots++;
     s->shots[s->nshots++] = (Shot){p->x + (float)p->face * 2, p->y - 3, vx, vy + miss, w->gun, (int)((float)w->range * 1.4f / w->speed) + 2, p->id, (uint8_t)age, p->clan};
 }
+static bool hitEvent(Sand *s, float x, float y, float dmg, int clan);
 static void stepShots(Sand *s) {
     for (int k = 0; k < s->nshots; ) {
         Shot *q = &s->shots[k]; int n = 1 + (int)fmaxf(fabsf(q->vx), fabsf(q->vy)); bool gone = --q->life <= 0; int enemy = s->clans[q->clan].enemy;
@@ -197,10 +208,11 @@ static void stepShots(Sand *s) {
             if (x < 1 || y < 1 || x > s->w || y > s->h) { gone = true; break; }
             if (firm(s, x, y)) { spark(s, q->x - q->vx / (float)n, q->y - q->vy / (float)n, 0, -.2f, 8, rgb(255, 220, 140)); gone = true; }
         }
-        if (enemy < 0) gone = true;
+        if (enemy < 0 && !q->wild) gone = true;
+        if (q->wild && !gone && hitEvent(s, q->x, q->y, q->dmg, q->clan)) gone = true;
         float x1 = q->x, x0 = q->x - q->vx, y1 = q->y, y0 = q->y - q->vy; if (x0 > x1) { float t = x0; x0 = x1; x1 = t; }
-        if (enemy >= 0) for (int f = 0; f < s->nfolk; f++) {           // whoever the last leg of the flight went through
-            Folk *p = &s->folk[f]; if (p->clan != enemy || p->inside || p->age < GROWN || p->x < x0 - 1.5f || p->x > x1 + 1.5f) continue;
+        if (enemy >= 0 || q->wild) for (int f = 0; f < s->nfolk; f++) {           // whoever the last leg of the flight went through
+            Folk *p = &s->folk[f]; if ((q->wild ? p->id == q->from : p->clan != enemy || p->age < GROWN) || p->inside || p->x < x0 - 1.5f || p->x > x1 + 1.5f) continue;
             float at = fabsf(q->vx) > .1f ? y1 - (y1 - y0) * fminf(1, fmaxf(0, fabsf(p->x - q->x) / fabsf(q->vx))) : y1;
             if (at > p->y + .6f || at < p->y - 6.5f || (p->rest && at < p->y - 2)) continue;
             Folk *by = byId(s, q->from); if (by) strike(s, by, p, q->dmg, .35f); else { p->hp -= q->dmg; p->hurt = 12; }
@@ -245,7 +257,7 @@ static void muster(Sand *s, int k) {
     for (int q = 0; q < s->nfolk; q++) if (s->folk[q].clan == k) { have += s->folk[q].warrior; able += fighter(&s->folk[q]); } else if (s->folk[q].clan == c->enemy) theirs += fighter(&s->folk[q]);
     most = able * (c->attacker ? 7 : 8) / 10; if (most > theirs + 3) most = theirs + 3; if (most > 10) most = 10; if (most < 3) most = able < 3 ? able : 3;
     for (int pass = 0; pass < 2 && have < most; pass++) for (int q = 0; q < s->nfolk && have < most; q++) {
-        Folk *p = &s->folk[q]; if (p->clan != k || p->warrior || !fighter(p) || p->rest || p->hp < 70 || (!pass && p->trait != BRAVE && p->trait != HOTHEAD && !leads(s, p))) continue;
+        Folk *p = &s->folk[q]; if (p->clan != k || p->warrior || p->mine || !fighter(p) || p->rest || p->hp < 70 || (!pass && p->trait != BRAVE && p->trait != HOTHEAD && !leads(s, p))) continue;
         p->warrior = true; comeOut(s, p); letGo(p, MARCH, 0); p->act = 0; p->tx = 0; have++;
     }
 }
@@ -401,7 +413,7 @@ static void splinter(Sand *s, int k, bool revolt) {
         d->homeX = home; d->age = c->age; d->time = SINCE[c->age];
     }
     for (int pass = 0; pass < 3; pass++) for (int q = 0; q < s->nfolk && leave > 0; q++) {
-        Folk *p = &s->folk[q]; if (p->clan != k || leads(s, p) || p->age < GROWN || (first < 0 && elder(p)) || (!pass && p->trait != HOTHEAD) || (pass == 1 && abs((int)p->x - home) > s->w / 3)) continue;
+        Folk *p = &s->folk[q]; if (p->clan != k || p->mine || leads(s, p) || p->age < GROWN || (first < 0 && elder(p)) || (!pass && p->trait != HOTHEAD) || (pass == 1 && abs((int)p->x - home) > s->w / 3)) continue;
         p->clan = (uint8_t)found; comeOut(s, p); p->lot = 0; letGo(p, MOVE, 60 + s->w * 4); p->tx = (int16_t)home; p->mate = 0; leave--; if (first < 0) first = q;
     }
     countClans(s); digLines(s); setTension(s, k, found, s->peaceful ? 0 : revolt ? 100 : 60); s->cause[k][found] = s->cause[found][k] = revolt ? POWER : GRUDGE; c->split = -240;
@@ -576,7 +588,7 @@ static void leisure(Sand *s, Folk *p, int x, int y) {
     if (dice > 980) DO(WAVE, x, 150);
     if (dice > 950 && !child) DO(GAZE, x, 300);
 #undef DO
-    if ((dice > 560 || s->outside > s->w / 6) && goHome(s, p, 200)) return;          // streets get crowded
+    if ((dice > (bedtime(s) ? 120 : 560) || s->outside > s->w / 6) && goHome(s, p, 200)) return;          // streets get crowded
     p->tx = (int16_t)(x + (int)(rnd(s) >> 8) % 41 - 20); if (p->tx < 2) p->tx = 2; if (p->tx > s->w - 1) p->tx = (int16_t)(s->w - 1);
 }
 
@@ -589,25 +601,35 @@ static bool illness(Sand *s, Folk *p, int x, int y) {   // false = did not make 
     if (p->immune) { p->immune--; return true; }
     if (!p->sick) {
         if (p->inside || (s->tick + (uint32_t)p->id) % 8) return true;
-        for (int dy = -1; dy < 5; dy++) for (int dx = -1; dx <= 1; dx++) if (y - dy >= 1 && s->cells[(y - dy) * s->stride + x + dx].type == M_VIRUS) { catchIt(s, p); return true; }
+        for (int dy = -1; dy < 5; dy++) for (int dx = -1; dx <= 1; dx++) if (y - dy >= 1) {
+            int t = s->cells[(y - dy) * s->stride + x + dx].type; if (t == M_VIRUS) { catchIt(s, p); return true; }
+            if (t != M_MIDAS) continue;
+            char n[24]; if (quietFor(s, NEWS_TOWN, 600)) tell(s, NEWS_TOWN, p->clan, "%s of the %s has turned to gold", nameOf(p), clanName(&s->clans[p->clan], n));
+            for (int r = 0; r < 6; r++) for (int q = -1; q <= 1; q++) { int xx = x + q, yy = y - r; if (xx < 1 || yy < 1 || xx > s->w || (!r && !q)) continue; int i = yy * s->stride + xx; if (isOpen(s, i)) { put(s, i, M_GOLD); s->temp[i] = ROOM; } }
+            p->by = 0; p->eaten = true; return false;   // a statue
+        }
         return true;
     }
     if (!--p->sick) { p->immune = 7200; return true; }
-    p->hp -= .18f + (float)((uint32_t)p->id * 37 % 8) * .03f;
-    if (!p->inside && (s->tick + (uint32_t)p->id) % 20 == 0) for (int k = 0; k < s->nfolk; k++) { Folk *q = &s->folk[k]; if (q != p && !q->inside && fabsf(q->x - p->x) < 5 && fabsf(q->y - p->y) < 5 && chance(s, 200)) catchIt(s, q); }
+    p->hp -= .13f + (float)((uint32_t)p->id * 37 % 8) * .025f;
+    if (!p->inside && (s->tick + (uint32_t)p->id) % 20 == 0) for (int k = 0; k < s->nfolk; k++) { Folk *q = &s->folk[k]; if (q != p && !q->inside && fabsf(q->x - p->x) < 5 && fabsf(q->y - p->y) < 5 && chance(s, 110)) catchIt(s, q); }
     if (p->hp > 0) return true;
-    p->by = 0; if (!p->inside) for (int dy = 0; dy < 5; dy++) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx, yy = y - dy; if (xx < 1 || yy < 1 || xx > s->w) continue; int i = yy * s->stride + xx; if (s->cells[i].type == M_EMPTY) put(s, i, M_VIRUS); }     // and the virus goes on
+    p->by = 0; if (!p->inside) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx; if (xx < 1 || xx > s->w) continue; int i = y * s->stride + xx; if (s->cells[i].type == M_EMPTY) { put(s, i, M_VIRUS); s->cells[i].vel = VIRUS_REACH - 8; } }     // and the virus goes on
     return false;
 }
+static int beamUp(Sand *s, Ent *b, Folk *p);
+static void faceMonster(Sand *s, Ent *b, Folk *p);
+static void driveFolk(Sand *s, Folk *p, int x, int y, bool stands, float v);
 static bool stepFolk(Sand *s, Folk *p, bool upright) {
-    if (++p->age >= p->span) return false;
+    const bool mine = p->mine = p->id == s->driven; if (!mine && ++p->age >= p->span) return false;
     if (p->reload) p->reload--; if (p->swing) p->swing--; if (p->hurt && !--p->hurt) p->by = 0;       // whatever kills them now, that blow did not
     if (p->rage) p->rage--; if (p->sad) p->sad--;
-    if ((s->tick + (uint32_t)p->id * 7) % 32 == 0) mind(s, p);
+    if ((s->tick + (uint32_t)p->id * 7) % 32 == 0 && !mine) mind(s, p);
     int x = (int)p->x, y = (int)p->y; const int st = s->stride;
     if (!illness(s, p, x, y)) return false;
     if (p->inside) {
         const Lot *b = p->lot && p->lot <= s->nlots ? &s->lots[p->lot - 1] : NULL;
+        if (mine) p->timer = fabsf(s->padX) > .4f || s->padY < -.4f || s->pad ? 0 : 60;
         if (--p->timer <= 0 || !b || !homes(b) || !upright) { comeOut(s, p); p->job = IDLE; p->timer = 8; }
         if (p->hp < 100) p->hp += .1f;
         return p->hp > 0;
@@ -627,7 +649,11 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     // black holes and vortices
     bool held = false;
     for (int e = 0; e < s->nents; e++) {
-        const Ent *b = &s->ents[e]; if (b->kind != T_HOLE && b->kind != T_VORTEX) continue;
+        Ent *b = &s->ents[e];
+        if (b->kind == T_TORNADO) { if (funnel(b, p->x, p->y - 3, &p->vx, &p->vy, p->look & 31, s->tick)) { held = p->air = true; p->job = FLEE; p->timer = 60; p->ladder = p->climb = false; } continue; }
+        if (b->kind == T_UFO) { int took = beamUp(s, b, p); if (took == 2) { p->eaten = true; return false; } held |= took == 1; continue; }
+        if (b->kind == T_MONSTER) { faceMonster(s, b, p); continue; }
+        if (b->kind != T_HOLE && b->kind != T_VORTEX) continue;
         float dx = b->x - p->x, dy = b->y - p->y, d = sqrtf(dx * dx + dy * dy) + .1f;
         if (d > (b->kind == T_HOLE ? 85 : 60)) continue;
         held = p->air = true; p->job = FLEE; p->timer = 60;
@@ -638,7 +664,7 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     else if (p->veil && p->job != ENTER) { holdDoor(s, x); p->veil--; return true; }        // on the way out, or had second thoughts
     if (!upright && !held) p->air = true;
     if (p->air) {                                       // tumbling through the air
-        if (!held) { p->vx += (float)DX[upright ? 0 : s->g] * .12f; p->vy += (float)DY[upright ? 0 : s->g] * .12f; }
+        if (!held) { p->vx += (float)DX[upright ? 0 : s->g] * .12f; p->vy += (float)DY[upright ? 0 : s->g] * .12f; if (mine && upright && fabsf(p->vx + s->padX * .08f) < 1.1f) p->vx += s->padX * .08f; }
         p->vx = fmaxf(-5, fminf(5, p->vx * .99f)); p->vy = fmaxf(-5, fminf(5, p->vy * .99f));
         int n = 1 + (int)fmaxf(fabsf(p->vx), fabsf(p->vy)); float hit = 0;
         for (int k = 0; k < n; k++) {
@@ -657,12 +683,14 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     if (firm(s, x, y)) { p->y -= 1; if (p->y < 1.5f) p->y = 1.5f; return true; }                 // buried: dig out upward
     bool wasUp = p->ladder || p->climb, wet = cls(s, y * st + x) == LIQUID; p->ladder = p->climb = false;
     if (y > 2 && cls(s, (y - 2) * st + x) == LIQUID) p->y -= .3f;                                 // float
+    if (mine) p->warrior = false;
     float v = (p->age < GROWN ? .38f : p->count && !p->warrior ? .42f : .5f) * (wet ? .5f : 1) * (p->trait == LAZY ? .8f : p->trait == DILIGENT ? 1.2f : 1) * (elder(p) ? .75f : 1);
-    if (p->job != FLEE && (s->tick + p->look) % 3 == 0 && (!p->warrior || p->hp < 45)) {            // danger nearby?
+    if (!mine && p->job != FLEE && (s->tick + p->look) % 3 == 0 && (!p->warrior || p->hp < 45)) {            // danger nearby?
         int fx = x + (int)(rnd(s) >> 8) % 19 - 9, fy = y - 3 + (int)(rnd(s) >> 8) % 13 - 6;
         if (fx >= 1 && fy >= 1 && fx <= s->w && fy <= s->h && harmful(s, fy * st + fx)) { p->job = FLEE; p->timer = 100; p->face = fx > x || (fx == x && (p->look & 1)) ? -1 : 1; }
     }
     bool stands = wet || firm(s, x, y + 1);
+    if (mine && (p->job != ENTER || fabsf(s->padX) > .6f || s->padY < -.5f || s->pad)) { driveFolk(s, p, x, y, stands, v); return true; }
     if (p->job != DIG && wasUp && !stands && p->job != FLEE) {       // back down the ladder, unless the way on is up here
         int dir = p->tx > x ? 1 : -1;
         if (p->job != IDLE && p->job != BUILD && x != p->tx && x + dir >= 1 && x + dir <= s->w && firm(s, x + dir, y)) advance(s, p, dir, 1);
@@ -717,7 +745,7 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
         if (!holdDoor(s, p->tx)) break;
         if (away) { advance(s, p, dir, v * (c->enemy >= 0 ? 1 : .5f)); break; }
         if (++p->veil < VEIL) break;
-        p->veil = 0; p->job = INSIDE; p->inside = 1; p->timer = (int16_t)(s->outside > s->w / 8 ? 1200 + (int)(rnd(s) >> 8) % 2400 : 400 + (int)(rnd(s) >> 8) % 900); break;
+        p->veil = 0; p->job = INSIDE; p->inside = 1; p->timer = (int16_t)(s->outside > s->w / 8 ? 1200 + (int)(rnd(s) >> 8) % 2400 : (bedtime(s) ? 900 : 400) + (int)(rnd(s) >> 8) % 900); break;
     case TRADE:
         if (--p->timer <= 0) { p->job = IDLE; p->timer = 60; break; }
         if (abs(away) > 0) { advance(s, p, dir, v); break; }

@@ -321,8 +321,12 @@ static void hang(void) {                            // no building stays in the 
 }
 static void lavaTime(void) {            // lava has to stay molten long enough to run somewhere
     Sand *s = sand_create(200, 160, 7); for (int k = 0; k < 80; k++) fill(s, 100 - k, 60 + k, 100 + k, 60 + k, M_STONE); fill(s, 92, 30, 108, 50, M_LAVA);
-    int n = sand_count(s, M_LAVA); steps(s, 60 * 25); CHECK(sand_count(s, M_LAVA) > n / 2, "lava on a hill: %d of %d left after 25 s", sand_count(s, M_LAVA), n);
-    steps(s, 60 * 150); CHECK(!sand_count(s, M_LAVA), "lava never sets"); sand_free(s);
+    int n = sand_count(s, M_LAVA); steps(s, 60 * 295); CHECK(sand_count(s, M_LAVA) == n, "lava on a hill: %d of %d left after 295 s", sand_count(s, M_LAVA), n);
+    int hot = 0; for (int y = 0; y < 160; y++) for (int x = 0; x < 200; x++) hot += sand_type_at(s, x, y) == M_LAVA && sand_temp_at(s, x, y) > 890; CHECK(hot == n, "%d of %d lava cooled early", n - hot, n);
+    size_t z = sand_save_size(s); uint8_t *d = malloc(z); sand_save(s, d); Sand *q = sand_create(200, 160, 7); CHECK(sand_load(q, d, z), "load"); free(d); steps(q, 60 * 240); CHECK(!sand_count(q, M_LAVA), "saving makes lava young again"); sand_free(q);
+    steps(s, 60 * 240); CHECK(!sand_count(s, M_LAVA), "lava never sets"); CHECK(sand_count(s, M_STONE) >= n, "lava went missing");
+    sand_clear(s); fill(s, 60, 150, 140, 159, M_LAVA); n = sand_count(s, M_LAVA); for (int k = 0; k < 60 * 40; k++) { if (k % 4 == 0) sand_paint(s, 70 + k / 4 % 60, 60, 70 + k / 4 % 60, 60, 4, M_WATER); sand_step(s); }
+    CHECK(sand_count(s, M_LAVA) < n * 3 / 4, "40 s of water leave %d of %d lava", sand_count(s, M_LAVA), n); sand_free(s);
 }
 
 static void bench(const char *name, void (*setup)(Sand *), int n) {

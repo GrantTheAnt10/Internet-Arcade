@@ -48,13 +48,16 @@ private final class ToolScroll: UIScrollView {
 final class Palette: UIView, UIScrollViewDelegate {
     /// Looking at people is a tool like any other to the player, but the engine never hears of it.
     static let inspect = 100
+    /// Drawn with, in the size of the brush. Everything else happens once, where the finger lands.
+    static func isBrush(_ tool: Int) -> Bool { tool < T_LIGHTNING || tool == T_HEAT || tool == T_COOL }
     struct Group { let name: String, tint: UInt32, tools: [Int] }
     static let groups = [
-        Group(name: "Build", tint: 0xFFC24B, tools: [T_FOLK, Palette.inspect, M_SAND, M_BRICK, M_STONE, M_WOOD, M_MAHOGANY, M_BIRCH, M_METAL, M_GLASS, M_CEMENT, M_GRAVEL, M_SAWDUST]),
+        Group(name: "Build", tint: 0xFFC24B, tools: [T_FOLK, Palette.inspect, T_PLAY, M_SAND, M_BRICK, M_STONE, M_WOOD, M_MAHOGANY, M_BIRCH, M_METAL, M_GLASS, M_CEMENT, M_GRAVEL, M_SAWDUST, M_GOLD]),
         Group(name: "Liquid", tint: 0x5AB4FF, tools: [M_WATER, M_LAVA, M_OIL, M_ACID, M_BRINE, M_MOLTEN_METAL, M_MOLTEN_WAX, M_CRYO]),
-        Group(name: "Nature", tint: 0x6BDD84, tools: [M_SEED, M_SOIL, M_BAMBOO, M_LEAF, M_VIRUS, M_ICE, M_SNOW, M_COAL, M_SALT, M_WAX, M_ASH, M_STEAM, M_GAS, M_VAPOR]),
-        Group(name: "Boom", tint: 0xFF7A59, tools: [M_FIRE, M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE, T_BOMB, T_NUKE, M_FIREWORK, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO]),
-        Group(name: "Magic", tint: 0xC08CFF, tools: [T_RAGE, T_PEACE, T_HOLE, T_VORTEX, T_LIGHTNING, M_BOUNCY, M_CLONER, M_DRAIN]),
+        Group(name: "Nature", tint: 0x6BDD84, tools: [M_SEED, M_SOIL, M_BAMBOO, M_LEAF, M_ANT, M_FISH, M_VIRUS, M_ICE, M_SNOW, M_COAL, M_SALT, M_WAX, M_ASH, M_STEAM, M_GAS, M_VAPOR]),
+        Group(name: "Boom", tint: 0xFF7A59, tools: [M_FIRE, M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE, T_BOMB, T_NUKE, M_FIREWORK, M_TNT, M_FUSE, M_GUNPOWDER, M_NITRO, M_THERMITE]),
+        Group(name: "Chaos", tint: 0xFF6FA5, tools: [T_MONSTER, T_PILOT, T_UFO, T_TORNADO, T_METEOR, T_CLOUD, T_LIGHTNING, T_HOLE, T_VORTEX]),
+        Group(name: "Magic", tint: 0xC08CFF, tools: [T_HEAT, T_COOL, T_RAGE, T_PEACE, M_MIDAS, M_BOUNCY, M_CLONER, M_DRAIN]),
         Group(name: "Taps", tint: 0x9BE15D, tools: [M_SAND, M_WATER, M_FIRE, M_LAVA, M_SEED, M_SOIL, M_BOUNCY, M_FIREWORK, M_OIL, M_ACID, M_SNOW].map { $0 + T_PUMP }),
     ]
     static let height: CGFloat = 218
@@ -99,7 +102,7 @@ final class Palette: UIView, UIScrollViewDelegate {
         b.addAction(UIAction { [weak self] _ in self?.select(tool); UISelectionFeedbackGenerator().selectionChanged() }, for: .touchUpInside)
         return b
     }
-    func select(_ t: Int) { tool = t; (buttons + [eraser].compactMap { $0 }).forEach { $0.isSelected = $0.tool == t }; brush.alpha = t >= T_LIGHTNING ? 0.35 : 1 }
+    func select(_ t: Int) { tool = t; (buttons + [eraser].compactMap { $0 }).forEach { $0.isSelected = $0.tool == t }; brush.alpha = Palette.isBrush(t) ? 1 : 0.35 }
     func setRemaining(_ slot: Int, _ n: Int) { if slot < buttons.count { buttons[slot].remaining = n } }
 
     private func jump(to i: Int) {

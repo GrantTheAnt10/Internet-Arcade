@@ -44,7 +44,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.granttheant10.grainfall
         CURRENT_PROJECT_VERSION: "1"
-        MARKETING_VERSION: "1.3"
+        MARKETING_VERSION: "1.4"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"

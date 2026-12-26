@@ -123,7 +123,7 @@ static int rawOf(const Cell *c) {       // what a cell is once it is in somebody
     switch (c->type) {
     case M_SAND: case M_STONE: case M_BRICK: case M_GUNPOWDER: case M_ICE: case M_SNOW: case M_WOOD: case M_COAL:
     case M_METAL: case M_GLASS: case M_SALT: case M_ASH: case M_TNT: case M_GRAVEL:
-    case M_MAHOGANY: case M_BIRCH: case M_SAWDUST: case M_SOIL: case M_CEMENT: return c->type;
+    case M_MAHOGANY: case M_BIRCH: case M_SAWDUST: case M_SOIL: case M_CEMENT: case M_GOLD: return c->type;
     case M_PLANT: case M_FUSE: case M_BAMBOO: return M_WOOD;
     case M_BLOCK: return blockOf(c->aux);
     }
@@ -333,7 +333,7 @@ static int grow(Sand *s, int who, const int *list, int n, bool supply) {
     c->extra += 2; return TOWN_SETTLING;
 }
 
-static bool idle(const Folk *p) { return (p->job == IDLE || p->job == HOME || p->job == INSIDE || (p->job == ACT && p->act != YIELD && p->act != MOURN)) && !p->warrior && !p->air && !p->ladder && !p->climb && p->age >= GROWN && !p->rest; }
+static bool idle(const Folk *p) { return (p->job == IDLE || p->job == HOME || p->job == INSIDE || (p->job == ACT && p->act != YIELD && p->act != MOURN)) && !p->warrior && !p->mine && !p->air && !p->ladder && !p->climb && p->age >= GROWN && !p->rest; }
 static int armful(const Sand *s, const Folk *p) { int n = 8 + s->clans[p->clan].age * 2; return p->trait == DILIGENT ? n + 4 : n; }
 
 static void assign(Sand *s, int who) {

@@ -15,11 +15,16 @@ enum {
     M_VIRUS, M_SEED, M_SOIL, M_LEAF, M_BAMBOO, M_SAWDUST, M_MAHOGANY, M_BIRCH, M_CEMENT, M_WAX, M_MOLTEN_WAX,
     M_VAPOR, M_BOUNCY, M_FIREWORK,
     M_BLUE_FIRE, M_VIOLET_FIRE, M_GREEN_FIRE,       // keep these together, see fiery()
+    M_ANT, M_FISH, M_THERMITE, M_MIDAS, M_GOLD,
     M_COUNT,
     // tools that are not cells
     T_LIGHTNING = 64, T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_FOLK,
     T_RAGE,         // everybody nearby loses their temper
     T_PEACE,        // everybody nearby calms down, and wars there end
+    T_HEAT, T_COOL, // painted with a brush like a material, but they only change the temperature
+    T_METEOR, T_CLOUD, T_TORNADO, T_UFO, T_MONSTER,     // see events.inc
+    T_PLAY,         // takes control of the nearest person, see sand_drive()
+    T_PILOT,        // a UFO to fly yourself
     T_PUMP = 128    // T_PUMP + a material that flows: a tap that never runs dry
 };
 
@@ -38,6 +43,11 @@ void sand_set_gravity(Sand *s, int dir);
 int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int radius, int tool);
 /// How thickly loose materials are painted: 0 = a sprinkle, 1 = normal, 2 = solid.
 void sand_set_flow(Sand *s, int flow);
+/// The sky: 0 = days and nights take turns (four minutes for both, starting in the morning), 1 = always day, 2 = always night.
+/// Always night by default and in levels. Not part of a saved scene, kept by sand_clear.
+void sand_set_sky(Sand *s, int mode);
+/// 0 at night to 1 in daylight.
+float sand_daylight(const Sand *s);
 
 /// RGBA8 pixels, w*h. `glow` is RGBA8 at sand_glow_width x sand_glow_height and is added on top, blurred.
 void sand_render(Sand *s, uint32_t *pixels, uint32_t *glow, bool thermal);
@@ -84,6 +94,23 @@ bool sand_take_news(Sand *s, SandNews *out);
 typedef struct { char name[16], clan[24], trait[24], mood[24], doing[48]; uint8_t r, g, b; int years, kills, health; float x, y; } SandPerson;    // health 0-100; x, y are cells, at the chest
 int sand_person_near(const Sand *s, int x, int y, int reach);
 bool sand_person(const Sand *s, int id, SandPerson *out);
+
+// ---- somebody, or something, under the player's control ----
+enum { DRIVE_NOTHING, DRIVE_PERSON, DRIVE_UFO };
+typedef struct {
+    int kind; float x, y, health;       // x, y: a grid cell in the middle of them; health from 0 to 1
+    int id;                             // of the person
+    int cargo; char load[16];           // what a person carries, or how many people are aboard
+} SandDriver;
+int sand_driver(const Sand *s, SandDriver *out);        // out may be NULL
+/// The stick, from -1 to 1 each way (dy grows downwards), and buttons held: 1, 2 and 4.
+/// A person attacks, digs and builds; a UFO has a beam, a laser and bombs. Stays in force until the next call.
+void sand_drive(Sand *s, float dx, float dy, int buttons);
+/// Loading a scene renumbers everybody. This number stays with the person under control (0 = nobody), to take them over again.
+uint64_t sand_driver_key(const Sand *s);
+bool sand_drive_again(Sand *s, uint64_t key);
+/// A person goes back to their own life, a UFO flies off.
+void sand_drive_end(Sand *s);
 
 size_t sand_save_size(const Sand *s);
 void sand_save(const Sand *s, uint8_t *out);

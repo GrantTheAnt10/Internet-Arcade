@@ -17,15 +17,20 @@
 #define MAX_SHOTS 64
 #define MAX_GRAVES 14
 #define MAX_NEWS 16
+#define DAY (60 * 240)
 #define ROOM 20.0f          // resting temperature
 #ifndef LAVA_MASS
 #define LAVA_MASS 4.0f      // how many times more heat lava holds than anything else, so it stays molten long enough to flow
+#endif
+#define LAVA_HOLD 300       // seconds before lava can set, unless something wet touches it
+#ifndef LAVA_KEEP
+#define LAVA_KEEP 900.0f    // how hot it stays until then: enough to flow, burn wood and melt sand, not enough to eat through glass or metal
 #endif
 
 typedef struct { uint8_t type, aux, tag, vel; } Cell;   // aux: fuel, life or glow, depending on type
 typedef struct { float x, y, vx, vy, temp; Cell c; } Debris;
 typedef struct { int x, y; float r; } Boom;
-typedef struct { int kind, life; float x, y, v; } Ent;
+typedef struct { int kind, life; float x, y, v; float vx, vy, hp, most; int dir, act, got, clan, stuck; bool mine; } Ent;     // the second half is for events.inc
 typedef struct { int x0, y0, x1, y1; } Rect;
 typedef struct {                    // a person; see people.inc
     float x, y, vx, vy, hp, anger;  // x, y: feet
@@ -36,7 +41,7 @@ typedef struct {                    // a person; see people.inc
     uint8_t job, act, load, count, lot;     // what they are doing, what is in their hands, whose building (number + 1)
     uint8_t clan, name, trait, look, rest, stroll, inside, veil, swing, hurt, reload;    // veil: how far gone into a doorway, see comeOut()
     int8_t face;
-    bool air, climb, ladder, pane, eaten, warrior;
+    bool air, climb, ladder, pane, eaten, warrior, mine;     // mine: under the player's control
 } Folk;
 typedef struct {                    // a building and its strip of land
     int16_t x, base, top;           // first column, ground floor row, highest planned row
@@ -56,7 +61,7 @@ typedef struct {
     int poor; bool bare;            // ticks without anything to build with, and whether that is so right now
 } Clan;
 typedef struct { float x, y, vx, vy; int kind, life; uint32_t color; } Puff;
-typedef struct { float x, y, vx, vy, dmg; int life, from; uint8_t kind, clan; } Shot;
+typedef struct { float x, y, vx, vy, dmg; int life, from; uint8_t kind, clan; bool wild; } Shot;       // wild: hits anybody
 typedef struct { int16_t x, y; int life; uint8_t clan; } Grave;
 
 enum { NONE, POWDER, LIQUID, GASEOUS, STATIC };
@@ -124,14 +129,22 @@ static const Mat MAT[M_COUNT] = {
     [M_BLUE_FIRE]    = {"Blue flame",GASEOUS, 1,  0,  ACIDPROOF,               0,    .24f, 0,      1800,  0,   0,   0,    60, 130,255,0},
     [M_VIOLET_FIRE]  = {"Violet fire",GASEOUS,1,  0,  ACIDPROOF,               0,    .2f,  0,      900,   0,   0,   0,    190,60, 255,0},
     [M_GREEN_FIRE]   = {"Green fire",GASEOUS, 1,  0,  ACIDPROOF,               0,    .2f,  0,      900,   0,   0,   0,    70, 230,60, 0},
+    [M_ANT]          = {"Ants",      POWDER,  30, 0,  0,                       .1f,  .06f, .003f,  ROOM,  0,   0,   0,    150,44, 30, 20},
+    [M_FISH]         = {"Fish",      POWDER,  49, 0,  0,                       .1f,  .1f,  .003f,  ROOM,  0,   0,   0,    255,140,50, 0},
+    [M_THERMITE]     = {"Thermite",  POWDER,  86, 0,  0,                       .4f,  .2f,  .002f,  ROOM,  240, 220, 2700, 150,84, 70, 40},
+    [M_MIDAS]        = {"Midas dust",POWDER,  88, 0,  ACIDPROOF,               .3f,  .05f, .002f,  ROOM,  0,   0,   0,    255,224,110,60},
+    [M_GOLD]         = {"Gold",      STATIC,  0,  0,  CONDUCTS|ACIDPROOF,      3.5f, .2f,  .002f,  ROOM,  0,   0,   0,    246,190,52, 10},
     [M_EDGE]         = {"Edge",      STATIC,  0,  0,  ACIDPROOF,               1e9f, 0,    0,      ROOM,  0,   0,   0,    0,  0,  0,  0},
 };
 
-static inline bool fiery(int t) { return t == M_FIRE || t >= M_BLUE_FIRE; }
+static inline bool fiery(int t) { return t == M_FIRE || (t >= M_BLUE_FIRE && t <= M_GREEN_FIRE); }
+_Static_assert(M_COUNT <= T_LIGHTNING, "materials and tools share one range of numbers");
 static inline bool woody(int t) { return t == M_WOOD || t == M_MAHOGANY || t == M_BIRCH; }
 static inline bool pours(int t) { return t > M_EMPTY && t < M_COUNT && MAT[t].cls != STATIC; }     // what a cloner can copy and a tap can give
 
 struct Sand {
+    int driven, pad; float padX, padY;  // id of the person under the player's control, and the controls
+    bool daylit; int skyMode, clock, skyAt;          // see sand_set_sky(); skyAt: the time the sky was last drawn for
     int flow;                           // see sand_set_flow()
     int w, h, stride, rows, n;
     int cw, ch;                         // size in chunks
@@ -222,7 +235,7 @@ void sand_clear(Sand *s) {
     for (int i = 0; i < s->n; i++) s->temp[i] = s->temp2[i] = ROOM;
     size_t c = (size_t)(s->cw * s->ch);
     memset(s->next, 1, c); memset(s->awake, 0, c); memset(s->hot, 0, c); memset(s->hotNext, 0, c);
-    s->ndebris = s->nbooms = s->nents = s->nbolt = s->boltLife = 0; s->shake = s->flash = 0;
+    s->driven = 0; s->ndebris = s->nbooms = s->nents = s->nbolt = s->boltLife = 0; s->shake = s->flash = 0;
     clearTown(s);
 }
 Sand *sand_create(int w, int h, uint32_t seed) {
@@ -239,7 +252,7 @@ Sand *sand_create(int w, int h, uint32_t seed) {
     s->plan = calloc(n, 1); s->sky = calloc((size_t)(w * h), 4);
     size_t c2 = (size_t)s->stride; s->lotOf = calloc(c2 * 4, 1); s->wet = s->lotOf + c2; s->shun = s->wet + c2; s->owner = s->shun + c2;
     s->street = calloc(c2 * 8, 2); s->above = s->street + c2; s->dig = s->above + c2; s->level0 = s->dig + c2; s->near = s->level0 + c2; s->pickY = s->near + c2; s->pickCost = s->pickY + c2; s->claims = (uint16_t *)(s->pickCost + c2);
-    makeSky(s);
+    s->skyMode = 2; s->clock = DAY / 12; s->level = -1; makeSky(s);
     s->rng = seed ? seed : 1; s->level = -1;
     for (int k = 0; k < 8; k++) s->d[k] = DY[k] * s->stride + DX[k];
     sand_clear(s);
@@ -270,15 +283,41 @@ static inline uint32_t rgb(int r, int g, int b) {
     r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
     return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | 0xff000000u;
 }
-static void makeSky(Sand *s) {                          // dusk, with stars in the upper part
-    for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++) {
-        float f = (float)y / (float)s->h; uint32_t q = hash((uint32_t)(y * 4099 + x)); int d = (int)(q & 1);
-        int star = q % 700 == 0 && (float)(q >> 12 & 255) / 255 > f * 1.3f ? 40 + (int)(q >> 20 & 63) : 0;
-        s->sky[y * s->w + x] = rgb((int)(7 + 13 * f * f) + d + star, (int)(9 + 8 * f) + d + star, (int)(20 + 20 * f) + d + star);
+#define SUNSET .6f          // the part of a day that has passed when the sun goes down
+static float smooth(float a, float b, float x) { x = fmaxf(0, fminf(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
+static int skyMode(const Sand *s) { return s->level >= 0 ? 2 : s->skyMode; }
+// How high the sun is: 1 at noon, 0 when it rises or sets, -1 at midnight.
+static float sunHeight(const Sand *s) {
+    int m = skyMode(s); if (m) return m == 1 ? 1 : -1;
+    float p = (float)s->clock / DAY; return p < SUNSET ? sinf(3.14159f * p / SUNSET) : -sinf(3.14159f * (p - SUNSET) / (1 - SUNSET));
+}
+float sand_daylight(const Sand *s) { return smooth(-.2f, .3f, sunHeight(s)); }
+static bool bedtime(const Sand *s) { return !skyMode(s) && sunHeight(s) < -.15f; }
+void sand_set_sky(Sand *s, int mode) { s->skyMode = mode < 0 ? 0 : mode > 2 ? 2 : mode; if (s->level < 0) makeSky(s); }
+static void makeSky(Sand *s) {                          // redrawn as the hours go by, see sand_render()
+    const float day = sand_daylight(s), high = sunHeight(s), low = skyMode(s) ? 0 : fmaxf(0, 1 - fabsf(high - .04f) / .4f), p = (float)s->clock / DAY; const int w = s->w, h = s->h, mode = skyMode(s);
+    s->skyAt = mode ? -mode : s->clock / 40;
+    // the sun crosses the sky by day, and the moon by night
+    bool sun = mode == 1 || (!mode && p < SUNSET); float way = mode ? .7f : sun ? p / SUNSET : (p - SUNSET) / (1 - SUNSET); int R = w > 200 ? 9 : 6, cx = (int)((float)w * way), cy = (int)((float)h * (.5f - .38f * sinf(3.14159f * way)));
+    for (int y = 0; y < h; y++) {
+        float f = (float)y / (float)h, c[3] = {7 + 13 * f * f, 9 + 8 * f, 20 + 20 * f}; const float noon[3] = {58 + 92 * f, 118 + 76 * f, 196 + 36 * f}, dusk[3] = {74 + 176 * f, 46 + 84 * f, 98 - 24 * f};
+        for (int k = 0; k < 3; k++) { c[k] += (noon[k] - c[k]) * day; c[k] += (dusk[k] - c[k]) * low * (.25f + .55f * f); }
+        for (int x = 0; x < w; x++) {
+            uint32_t q = hash((uint32_t)(y * 4099 + x)); int d = (int)(q & 1);
+            if (q % 700 == 0 && (float)(q >> 12 & 255) / 255 > f * 1.3f) d += (int)((float)(40 + (int)(q >> 20 & 63)) * (1 - day) * (1 - day));
+            float r = c[0], g = c[1], b = c[2]; int dx = x - cx, dy = y - cy;
+            if (mode < 2 && abs(dx) < R * 5 && abs(dy) < R * 5) {
+                float at = sqrtf((float)(dx * dx + dy * dy)) / (float)R;
+                if (sun) { float halo = fmaxf(0, 1 - at / 4.5f) * .4f; if (at <= 1) halo = 1; r += (255 - r) * halo; g += ((at <= 1 ? 238 - 70 * low : 214) - g) * halo; b += ((at <= 1 ? 160 - 90 * low : 130) - b) * halo; }
+                else if (at <= 1) { float ex = (float)(dx - R / 2), ey = (float)(dy + R / 3); if (ex * ex + ey * ey > (float)(R * R) * .8f) { float up = 1 - day; r += (232 - r) * up; g += (234 - g) * up; b += (214 - b) * up; d = 0; } }
+            }
+            s->sky[y * w + x] = rgb((int)r + d, (int)g + d, (int)b + d);
+        }
     }
 }
 
 /* ---------- blasts ---------- */
+static void blastEvents(Sand *s, Boom b);
 static void blastFolk(Sand *s, Boom b);
 static void eraseFolk(Sand *s, int x, int y, int r);
 static bool dropFolk(Sand *s, int x, int y);
@@ -335,7 +374,7 @@ static void explode(Sand *s, Boom b) {
             if (!fling(s, i, (dx + frnd(s) * .5f - .25f) * v - (float)DX[s->g], (dy + frnd(s) * .5f - .25f) * v - (float)DY[s->g])) wake(s, i);
         }
     }
-    blastFolk(s, b);
+    blastFolk(s, b); blastEvents(s, b);
     s->shake = fmaxf(s->shake, fminf(1, b.r / 70)); if (b.r > 60) s->flash = 1; else s->flash = fmaxf(s->flash, b.r / 200);
     s->ev.boom = fmaxf(s->ev.boom, b.r);
 }
@@ -384,6 +423,30 @@ static void lightning(Sand *s, int x, int y) {
 static bool levelAllows(const Sand *s, int x, int y);
 static int levelSlot(const Sand *s, int tool);
 
+static void startEvent(Sand *s, int kind, int x, int y);
+static bool possess(Sand *s, int x, int y);
+static bool stepEvent(Sand *s, Ent *b);
+static void blastEvents(Sand *s, Boom b);
+// The heat and cold tools. Holding still for a second melts brick or turns lava to stone.
+static int warmUp(Sand *s, int x0, int y0, int x1, int y1, int r, bool hot) {
+    int steps = abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0), n = 0; if (steps > 4096) return 0;
+    int from = steps ? 1 : 0;                           // the first point was done at the end of the last stroke
+    for (int k = from; k <= steps; k++) {
+        int cx = steps ? x0 + (x1 - x0) * k / steps : x1, cy = steps ? y0 + (y1 - y0) * k / steps : y1; float by = 55.0f / (float)(steps ? steps < 2 * r + 1 ? steps : 2 * r + 1 : 1);
+        for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+            int x = cx + dx, y = cy + dy; if (dx * dx + dy * dy > r * r + r / 2 || !inside(s, x, y)) continue;
+            int i = at(s, x, y), t = s->cells[i].type; float *T = &s->temp[i];
+            if (hot) { float most = t ? 2700 : 700; if (*T < most) *T = fminf(most, *T + by); }
+            else {
+                if (*T > -190) *T = fmaxf(-190, *T - by);
+                if (fiery(t)) { if (chance(s, 400)) put(s, i, M_SMOKE); }       // what burns keeps itself hot, so that is put out first
+                else if (MAT[t].fuel && s->cells[i].aux && chance(s, 400)) { s->cells[i].aux = 0; *T = fminf(*T, MAT[t].ignite * .5f); }
+            }
+            heatUp(s, i); if (t) wake(s, i); n++;
+        }
+    }
+    return n;
+}
 void sand_set_flow(Sand *s, int flow) { s->flow = flow < 0 ? -1 : flow > 1 ? 1 : flow - 1; }       // kept as -1, 0, 1
 int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
     int slot = -1, placed = 0;
@@ -396,11 +459,14 @@ int sand_paint(Sand *s, int x0, int y0, int x1, int y1, int r, int tool) {
         for (int y = y1 - 1; y <= y1 + 1; y++) for (int x = x1 - 1; x <= x1 + 1; x++) if (inside(s, x, y)) { int i = at(s, x, y); put(s, i, M_CLONER); s->cells[i].aux = (uint8_t)(tool - T_PUMP); s->temp[i] = ROOM; placed++; }
         return placed;
     }
+    if (tool == T_HEAT || tool == T_COOL) return s->level >= 0 ? 0 : warmUp(s, x0, y0, x1, y1, r, tool == T_HEAT);
     if (tool >= T_LIGHTNING) {
         if (!inside(s, x1, y1) || !levelAllows(s, x1, y1)) return 0;
         if (tool == T_LIGHTNING) lightning(s, x1, y1);
         else if (tool == T_FOLK) return dropFolk(s, x1 + 1, y1 + 1);
         else if (tool == T_RAGE || tool == T_PEACE) { moodTool(s, x1 + 1, y1 + 1, tool == T_RAGE); if (slot >= 0) s->left[slot]--; return 1; }
+        else if (tool == T_PLAY) return s->level < 0 && possess(s, x1, y1);
+        else if (tool >= T_METEOR) { if (tool > T_PILOT || s->nents >= MAX_ENTS) return 0; startEvent(s, tool, x1 + 1, y1 + 1); }
         else if (s->nents < MAX_ENTS) s->ents[s->nents++] = (Ent){tool, tool == T_HOLE ? 420 : tool == T_VORTEX ? 480 : 240, (float)x1 + 1.5f, (float)y1 + 1.5f, 0};
         else return 0;
         if (slot >= 0) s->left[slot]--;
@@ -527,7 +593,7 @@ static void updateCell(Sand *s, int i) {
         if (nt == M_WATER || nt == M_BRINE) { c->aux = 0; s->temp[i] = 60; s->temp[nb] += 60; heatUp(s, nb); return; }
         if (nt == M_EMPTY && chance(s, t == M_COAL ? 120 : 260)) spawn(s, nb, M_FIRE);
         if (t == M_FUSE && c->aux < 9) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_FUSE) ignite(s, i + s->d[k]);
-        if (t == M_VIRUS || t == M_SAWDUST) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == t && chance(s, 160)) ignite(s, i + s->d[k]);
+        if (t == M_VIRUS || t == M_SAWDUST || t == M_THERMITE) for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == t && chance(s, 160)) ignite(s, i + s->d[k]);
         if (--c->aux == 0) {
             if (t == M_COAL || (woody(t) && chance(s, 250))) put(s, i, M_ASH);
             else spawn(s, i, chance(s, 400) ? M_SMOKE : M_FIRE);
@@ -542,7 +608,7 @@ static void updateCell(Sand *s, int i) {
     case M_SMOKE:
         if (c->aux <= 1) { put(s, i, M_EMPTY); return; }
         c->aux--; break;
-    case M_WATER: case M_BRINE: case M_METAL: case M_MOLTEN_METAL:
+    case M_WATER: case M_BRINE: case M_METAL: case M_MOLTEN_METAL: case M_GOLD:
         if (c->aux) { c->aux--; wake(s, i); }
         break;
     case M_ACID:
@@ -570,6 +636,9 @@ static void updateCell(Sand *s, int i) {
     case M_SEED: if (sprout(s, i)) return; break;
     case M_LEAF: if (flutter(s, i)) return; break;
     case M_BOUNCY: bounce(s, i); return;
+    case M_ANT: crawl(s, i); return;
+    case M_FISH: swim(s, i); return;
+    case M_MIDAS: if (gild(s, i, nb)) return; break;
     case M_FIREWORK: if (c->aux) { flyRocket(s, i); return; } break;
     case M_CEMENT: if (setCement(s, i, nb)) return; break;
     case M_VAPOR:
@@ -611,6 +680,8 @@ static void phaseChange(Sand *s, int i, float T) {
     case M_VAPOR: if (T < 40 && chance(s, 12)) put(s, i, M_ACID); break;
     case M_WAX: if (T > 70) put(s, i, M_MOLTEN_WAX); break;
     case M_MOLTEN_WAX: if (T < 48 && !s->cells[i].aux) put(s, i, M_WAX); break;
+    case M_ANT: if (T > 110) put(s, i, M_ASH); break;
+    case M_FISH: if (T > 90) put(s, i, M_ASH); break;
     case M_SEED: if (T > 230) spawn(s, i, M_FIRE); break;
     case M_FIREWORK: if (T > 150 && !s->cells[i].aux) { s->cells[i].aux = (uint8_t)(34 + (rnd(s) >> 11 & 31)); wake(s, i); } break;
     case M_CRYO: if (T > -110) { put(s, i, M_EMPTY); } break;
@@ -620,6 +691,20 @@ static inline float flux(float a, float b, float ka, float kb) {
     float d = b - a, k = ka < kb ? ka : kb;             // differences under 30 degrees do not flow, so scenes settle
     float c = d > 30 ? 30 : d < -30 ? -30 : d;
     return k * (d - c);
+}
+// Lava keeps its age in `aux`, and until that reaches 255 it gets no colder than LAVA_KEEP. Water and steam end that
+// where they touch it and a little way in. Puzzles have lava that cools from the start.
+static float lavaFloor(Sand *s, int i, float *T) {
+    Cell *c = &s->cells[i]; if (s->level >= 0) return -1e9f;
+    for (int k = 0; k < 8; k += 2) {
+        int t = s->cells[i + s->d[k]].type, x = i % s->stride, y = i / s->stride; if (t != M_WATER && t != M_BRINE && t != M_STEAM && t != M_ICE && t != M_SNOW && t != M_CRYO) continue;
+        *T -= 40; if (c->aux == 255) return -1e9f;
+        for (int dy = -5; dy <= 5; dy++) for (int dx = -5; dx <= 5; dx++) if (dx * dx + dy * dy < 30 && inside(s, x + dx - 1, y + dy - 1)) { Cell *q = c + dy * s->stride + dx; if (q->type == M_LAVA) q->aux = 255; }
+        return -1e9f;
+    }
+    if (c->aux == 255) return -1e9f;
+    if (s->tick % (LAVA_HOLD * 60 / 255) == 0) c->aux++;
+    return fminf(s->temp[i], LAVA_KEEP);
 }
 static void stepHeat(Sand *s) {
     uint8_t *t8 = s->hot; s->hot = s->hotNext; s->hotNext = t8;
@@ -654,10 +739,11 @@ static void stepHeat(Sand *s) {
         bool active = false;
         for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
             int i = y * st + x, t = s->cells[i].type; float T = s->temp2[i], rest = resting(t);
-            if (t == M_LAVA) T = s->temp[i] + (T - s->temp[i]) * (1 / LAVA_MASS);
+            float least = -1e9f; if (t == M_LAVA) { T = s->temp[i] + (T - s->temp[i]) * (1 / LAVA_MASS); least = lavaFloor(s, i, &T); }
             float d = T - rest;
             float e = d < 0 ? -d : d, back = e * MAT[t].relax + (MAT[t].relax > .001f ? .02f : 0);
             T = back >= e ? rest : d > 0 ? T - back : T + back;
+            if (T < least) T = least;
             s->temp[i] = T;
             if (e > 2) { active = true; if (t) phaseChange(s, i, T); }
         }
@@ -674,7 +760,7 @@ static void land(Sand *s, const Debris *p, int start) {
         int i = start + (k & 1 ? -(k + 1) / 2 : k / 2) * side;
         if (i < 0 || i >= s->n) continue;
         for (; s->cells[i].type != M_EDGE; i += up) if (isOpen(s, i)) {
-            s->cells[i] = p->c; s->cells[i].vel = 0; s->temp[i] = p->temp; wake(s, i); heatUp(s, i); return;
+            s->cells[i] = p->c; s->cells[i].vel = s->cells[i].type == M_VIRUS ? VIRUS_REACH : 0; s->temp[i] = p->temp; wake(s, i); heatUp(s, i); return;     // scattered virus does not take root again
         }
     }
 }
@@ -695,7 +781,7 @@ static void stepDebris(Sand *s) {
                 held = true;
                 p->vx += ((-dy * v + dx * in) / d - p->vx) * .15f; p->vy += ((dx * v + dy * in) / d - p->vy) * .15f;
             }
-        }
+        } else if (s->ents[e].kind == T_TORNADO && funnel(&s->ents[e], p->x, p->y, &p->vx, &p->vy, p->c.tag & 31, s->tick)) held = true;
         if (!held) { p->vx += gx; p->vy += gy; }
         p->vx *= .995f; p->vy *= .995f;
         int n = (int)ceilf(fmaxf(fabsf(p->vx), fabsf(p->vy))); if (n < 1) n = 1;
@@ -713,7 +799,8 @@ static void stepDebris(Sand *s) {
 static void stepEnts(Sand *s) {
     for (int e = 0; e < s->nents; ) {
         Ent *b = &s->ents[e]; bool done = --b->life <= 0;
-        if (b->kind == T_HOLE || b->kind == T_VORTEX) {
+        if (b->kind >= T_METEOR) done = stepEvent(s, b);
+        else if (b->kind == T_HOLE || b->kind == T_VORTEX) {
             bool eats = b->kind == T_HOLE;
             for (int k = 0; k < (eats ? 900 : 500); k++) {
                 float a = frnd(s) * 6.2831853f, d = frnd(s) * (eats ? 80 : 65); int x = (int)(b->x + cosf(a) * d), y = (int)(b->y + sinf(a) * d);
@@ -747,7 +834,7 @@ static void stepTown(Sand *s);
 static int alive(const Sand *s);
 
 void sand_step(Sand *s) {
-    s->tick++;
+    s->tick++; if (!s->skyMode && ++s->clock >= DAY) s->clock = 0;
     uint8_t *t = s->awake; s->awake = s->next; s->next = t;
     memset(s->next, 0, (size_t)(s->cw * s->ch));
     memset(s->ripple, 0, (size_t)(s->cw + s->ch));
@@ -808,6 +895,7 @@ void sand_save(const Sand *s, uint8_t *o) {
     for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++, k++) {
         int i = at(s, x, y); int T = (int)lrintf(fmaxf(-300, fminf(8000, s->temp[i])));
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
+        if (s->cells[i].type == M_VIRUS) o[2 * n + k] |= (uint8_t)((s->cells[i].vel > 49 ? 7 : (s->cells[i].vel + 7) / 8) << 5);      // how worn out it is
         o[3 * n + k] = (uint8_t)T; o[4 * n + k] = (uint8_t)((unsigned)T >> 8);
     }
     // grains in mid-air (a blast, a vortex) are saved in the nearest free cell
@@ -819,7 +907,7 @@ void sand_save(const Sand *s, uint8_t *o) {
                 size_t j = (size_t)(y * s->w + x);
                 if (o[j] != M_EMPTY) continue;
                 int T = (int)lrintf(fmaxf(-300, fminf(8000, p->temp)));
-                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = p->c.tag & 31;
+                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = (uint8_t)((p->c.tag & 31) | (p->c.type == M_VIRUS ? 7 << 5 : 0));
                 o[3 * n + j] = (uint8_t)T; o[4 * n + j] = (uint8_t)((unsigned)T >> 8);
                 done = true; break;
             }
@@ -835,7 +923,7 @@ bool sand_load(Sand *s, const uint8_t *p, size_t len) {
         size_t k = (size_t)y * (size_t)w + (size_t)x;
         if (!inside(s, x + ox, y + oy) || p[k] == M_EDGE || p[k] >= M_COUNT) continue;
         int i = at(s, x + ox, y + oy);
-        s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0};
+        s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0}; if (p[k] == M_VIRUS) s->cells[i].vel = (uint8_t)((p[2 * n + k] >> 5) * 8);
         s->temp[i] = (float)(int16_t)(p[3 * n + k] | p[4 * n + k] << 8);
     }
     loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy);
@@ -886,6 +974,7 @@ static uint32_t shade(int t, int aux, int k, int x, int y, uint32_t tick) {
     }
     case M_BLOCK: {
         const Mat *q = &MAT[blockOf(aux)]; int row = y / 3;
+        if (aux == M_SOIL) return rgb(q->r - 26 + (k & 15), q->g - 20 + (k & 15) / 2, q->b - 12);      // packed earth, which is also what ants line their tunnels with
         v = y % 3 == 0 || (x + (row & 1) * 3) % 6 == 0 ? -34 : (int)(hash((uint32_t)(row * 57 + (x + (row & 1) * 3) / 6)) & 15) - 8; return rgb(q->r + v, q->g + v, q->b + v);
     }
     case M_WOOD: v = (int)(hash((uint32_t)(x * 7)) & 31) - 16 + ((y + (int)(hash((uint32_t)x) & 31)) % 23 == 0 ? -26 : 0) + (k & 7); return rgb(m->r + v, m->g + v, m->b + v);
@@ -899,6 +988,9 @@ static uint32_t shade(int t, int aux, int k, int x, int y, uint32_t tick) {
     case M_VIOLET_FIRE: return aux > 32 ? rgb(255, 226, 255) : aux > 20 ? rgb(236, 130, 255) : aux > 9 ? rgb(176, 50, 240) : rgb(90, 24, 150);
     case M_GREEN_FIRE: return aux > 32 ? rgb(240, 255, 200) : aux > 20 ? rgb(170, 255, 90) : aux > 9 ? rgb(60, 214, 50) : rgb(20, 116, 40);
     case M_BOUNCY: return lut[t][k];
+    case M_FISH: { static const uint8_t F[4][3] = {{255, 140, 50}, {255, 214, 70}, {240, 90, 120}, {120, 230, 220}}; return rgb(F[k & 3][0], F[k & 3][1], F[k & 3][2]); }
+    case M_GOLD: v = ((x + y * 2) % 13 < 2) ? 56 : (k & 7) - 4 - (y % 5 == 0 ? 22 : 0); break;
+    case M_MIDAS: return (hash((uint32_t)k * 31 + (tick >> 3)) & 7) == 0 ? rgb(255, 255, 230) : lut[t][k];
     case M_METAL: v = ((x + y) & 7) == 0 ? 26 : (k & 7) - 4; if (x % 12 == 2 && y % 12 == 2) v = -40; break;
     case M_GLASS: v = ((x + 2 * y) % 17 < 2) ? 60 : 0; return rgb(m->r + v, m->g + v, m->b + v);
     case M_ICE: v = ((x - y) & 15) < 2 ? 34 : (k & 7); return rgb(m->r + v, m->g + v / 2, m->b);
@@ -945,9 +1037,12 @@ static bool levelRects(const Sand *s, Rect *paint, Rect *goal);
 #include "people.inc"
 #include "townsave.inc"
 #include "folkart.inc"
+#include "events.inc"
+#include "drive.inc"
 
 void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
-    drawInit();
+    drawInit(); if ((skyMode(s) ? -skyMode(s) : s->clock / 40) != s->skyAt) makeSky(s);
+    s->daylit = sand_daylight(s) > .6f;
     int w = s->w, h = s->h; memset(s->glowA, 0, (size_t)(s->gw * s->gh * 3) * 4);
     for (int y = 0; y < h; y++) {
         const Cell *c = &s->cells[at(s, 0, y)]; const float *T = &s->temp[at(s, 0, y)]; uint32_t *o = px + y * w; const uint32_t *sky = s->sky + y * w; const uint8_t *plan = s->nlots ? s->plan + at(s, 0, y) : NULL;
@@ -965,11 +1060,14 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
             } else if (c[x].aux && (MAT[t].flags & CONDUCTS)) { v = rgb(170, 215, 255); q[0] += 3; q[1] += 6; q[2] += 11; }
             else if (t == M_ACID) q[1] += 1.5f;
             else if (t == M_VIRUS) { q[0] += .8f; q[1] += .3f; q[2] += 1.6f; }
+            if (t == M_WATER && ((c[x - 1].type == M_FISH && c[x - 1].aux & 128) || (c[x + 1].type == M_FISH && !(c[x + 1].aux & 128)))) { const Cell *f = c[x - 1].type == M_FISH && c[x - 1].aux & 128 ? &c[x - 1] : &c[x + 1]; v = mix(shade(M_FISH, 0, f->tag & 31, 0, 0, 0), v, 90); }      // its tail
+            else if (T[x] < -40 && t != M_CRYO && MAT[t].cls != GASEOUS) v = mix(v, rgb(190, 226, 255), (int)fminf(170, (-40 - T[x]) * 1.6f));      // frost
             if (plan && plan[x]) { v = planColor(s, at(s, x, y), x + 1, y + 1, t, v); if ((plan[x] & 7) == P_GLASS && (v & 255) == 255) { q[0] += 1.1f; q[1] += .7f; q[2] += .2f; } else if ((plan[x] & 7) == P_TRIM) { q[0] += (float)(v & 255) * .008f; q[1] += (float)(v >> 8 & 255) * .008f; q[2] += (float)(v >> 16 & 255) * .008f; } }
             o[x] = v;
         }
     }
     if (s->nfolk || s->nlots || s->npuffs || s->ngraves) drawTown(s, px, thermal);
+    if (s->driven) drawDriven(s, px);
     for (int k = 0; k < s->ndebris; k++) {
         const Debris *p = &s->debris[k]; int x = (int)p->x - 1, y = (int)p->y - 1; if (!inside(s, x, y)) continue;
         if (thermal) { px[y * w + x] = thermalLut[thermalIndex(p->temp)]; continue; }
@@ -984,7 +1082,8 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
     }
     for (int e = 0; e < s->nents; e++) {
         const Ent *b = &s->ents[e]; int cx = (int)b->x - 1, cy = (int)b->y - 1;
-        if (b->kind == T_HOLE) {
+        if (b->kind >= T_METEOR) drawEvent(s, px, b, thermal);
+        else if (b->kind == T_HOLE) {
             for (int dy = -9; dy <= 9; dy++) for (int dx = -9; dx <= 9; dx++) {
                 int d = dx * dx + dy * dy, x = cx + dx, y = cy + dy; if (d > 81 || !inside(s, x, y)) continue;
                 if (d < 36) px[y * w + x] = rgb(0, 0, 0);
@@ -1045,6 +1144,8 @@ void sand_swatch(int tool, uint32_t *px, int n) {
             static const char *ART[16] = {"................", ".......ww.......", "......wwww......", "......wwwww.....", "..www..wwwww....", ".wkwww.wwwwww...", "ogwwwwwwwwwww...", "g..wwwwwwwwwww..", "gg..wwwwwwwwwws.", ".g...wwwwwwwsww.", "......wwwwwssww.", ".......sssss.ws.", ".........o......", "........oo......", "................", "................"};
             char c = ART[y * 16 / n][x * 16 / n];
             v = c == 'w' ? rgb(250, 252, 255) : c == 's' ? rgb(186, 206, 236) : c == 'k' ? rgb(30, 40, 70) : c == 'o' ? rgb(255, 170, 60) : c == 'g' ? rgb(96, 214, 110) : rgb(46, 120 + y * 30 / n, 190 + y * 40 / n);
+        } else if (tool >= T_HEAT && tool <= T_PILOT) {
+            v = eventSwatch(tool, x, y, n);
         } else if (tool == T_LIGHTNING) {
             float fy = (float)y / (float)n, cx = fy < .5f ? .66f - fy * .6f : .72f - (fy - .5f) * .8f, d = fabsf((float)x / (float)n - cx);
             v = d < .07f ? rgb(255, 255, 255) : d < .16f ? rgb(110, 170, 255) : rgb(20, 24, 52);
@@ -1054,7 +1155,7 @@ void sand_swatch(int tool, uint32_t *px, int n) {
 }
 const char *sand_name(int tool) {
     if (tool >= T_PUMP && tool < T_PUMP + M_COUNT) { static char n[32]; snprintf(n, sizeof n, "%s tap", MAT[tool - T_PUMP].name); return n; }
-    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; case T_RAGE: return "Rage"; case T_PEACE: return "Peace"; }
+    switch (tool) { case T_LIGHTNING: return "Lightning"; case T_BOMB: return "Bomb"; case T_NUKE: return "Nuke"; case T_HOLE: return "Black hole"; case T_VORTEX: return "Vortex"; case T_FOLK: return "People"; case T_RAGE: return "Rage"; case T_PEACE: return "Peace"; case T_HEAT: return "Heat"; case T_COOL: return "Freeze"; case T_METEOR: return "Meteor"; case T_CLOUD: return "Rain cloud"; case T_TORNADO: return "Tornado"; case T_UFO: return "UFO"; case T_MONSTER: return "Monster"; case T_PLAY: return "Be someone"; case T_PILOT: return "Fly a UFO"; }
     return tool >= 0 && tool < M_COUNT ? MAT[tool].name : "";
 }
 

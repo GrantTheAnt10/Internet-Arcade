@@ -16,7 +16,7 @@ static uint32_t doorway(const Lot *b, int dx, int up) {
 }
 // One cell of a building or of a blueprint that has yet to be built. `c` is the colour it would have had.
 static uint32_t planColor(const Sand *s, int i, int x, int y, int t, uint32_t c) {      // x, y in stride space
-    int p = s->plan[i], kind = p & 7; bool lit = ((uint32_t)(p >> 3) * 7 + s->tick / 900 + (uint32_t)x / 23 * 5) % 8 < 5;
+    int p = s->plan[i], kind = p & 7; bool lit = ((uint32_t)(p >> 3) * 7 + s->tick / 900 + (uint32_t)x / 23 * 5) % 8 < (s->daylit ? 1 : 5);      // lamps go on in the evening
     if (kind == P_FOOT || !kind || !s->lotOf[x] || t == M_VIRUS) return c;
     const Lot *b = &s->lots[s->lotOf[x] - 1]; bool up = standing(b, y); if (b->clan == RUIN) lit = false;
     bool shop = b->floors && y > b->base - 7;               // kept dim, so that people in the street stand out

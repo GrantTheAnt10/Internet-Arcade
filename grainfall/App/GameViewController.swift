@@ -16,6 +16,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var paused = false, thermal = false, gravity: Int32 = 0, won = false
     private var peaceful = UserDefaults.standard.bool(forKey: "peaceful")
     /// How thickly the brush pours: 0 a sprinkle, 1 normal, 2 solid.
+    private var sky = UserDefaults.standard.integer(forKey: "sky")      // see sand_set_sky
     private var flow = UserDefaults.standard.object(forKey: "flow") as? Int ?? 1
     private var tilt = UserDefaults.standard.object(forKey: "tilt") as? Bool ?? true
 
@@ -35,6 +36,9 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var watched: Int32?, chasing = false, goneAt = 0.0, saidCalm = -100.0
     private let ring = UIView(), news = NewsTicker()
     private lazy var person: PersonCard = PersonCard(follow: { [unowned self] in chasing.toggle(); person.following = chasing }, close: { [unowned self] in stopWatching() })
+    /// Shown while a person or a UFO is under the player's control.
+    private lazy var pad: Pad = Pad { [unowned self] in if let sandbox { sand_drive_end(sandbox.sim) } }
+    private var driving = 0, drivenName = "", driven: Int32 = 0, zooming = false, undid = false
     private lazy var wholeButton = RoundButton("arrow.down.right.and.arrow.up.left", "Show the whole world") { [unowned self] in stopChasing(); camera = Camera() }
 
     private lazy var menuButton = RoundButton("line.3.horizontal", "Menu") { [unowned self] in showMenu() }
@@ -63,7 +67,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         pill.onTap = { [unowned self] in showClans() }
         ring.isUserInteractionEnabled = false; ring.isHidden = true; ring.layer.borderWidth = 2.5; canvas.addSubview(ring)
         canvas.layer.cornerRadius = 14; canvas.layer.cornerCurve = .continuous; canvas.clipsToBounds = true
-        for v in [canvas, palette, pill, news, person, wholeButton] as [UIView] { view.addSubview(v) }
+        for v in [canvas, palette, pill, news, pad, person, wholeButton] as [UIView] { view.addSubview(v) }
         palette.show(nil)
         refreshBar()
         motion.deviceMotionUpdateInterval = 1.0 / 20
@@ -99,9 +103,9 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if let url = pendingImport { pendingImport = nil; importScene(from: url) }
     }
     /// Every new sandbox comes through here, whether from the menu, a file or undo.
-    private func install(_ w: World) { sand_set_gravity(w.sim, gravity); sand_set_peaceful(w.sim, peaceful); sand_set_flow(w.sim, Int32(flow)); sandbox = w; freshView() }
+    private func install(_ w: World) { sand_set_gravity(w.sim, gravity); sand_set_peaceful(w.sim, peaceful); sand_set_flow(w.sim, Int32(flow)); sand_set_sky(w.sim, Int32(sky)); sandbox = w; freshView() }
     /// The world on screen is another one now.
-    private func freshView() { camera = Camera(); grip = fingers.isEmpty ? .none : .spent; stopWatching(); news.clear(); statusTicks = 0; owed = 0 }
+    private func freshView() { forgetDriver(); camera = Camera(); grip = fingers.isEmpty ? .none : .spent; stopWatching(); news.clear(); statusTicks = 0; owed = 0 }
     /// Puts a snapshot in the sandbox, at the size it was taken if that is a sensible one.
     private func load(_ data: Data) -> Bool {
         guard let sandbox else { return false }
@@ -111,7 +115,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
             install(w); return true
         }
         guard sandbox.restore(data) else { return false }
-        stopWatching(); return true
+        forgetDriver(); stopWatching(); return true
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -130,10 +134,11 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         fingerTime += passed
         while fingerTime > 0.8 / 60 { fingerTime -= 1.0 / 60; touch(world) }
         if grip == .camera { moveCamera(world) }
+        if driving != 0 { let d = pad.direction; sand_drive(world.sim, Float(d.dx), Float(d.dy), pad.held) }
         advance(world, by: passed, since: now, real: real)
         let events = sand_take_events(world.sim)
         feedback.handle(events, speed: speed)
-        updateStatus(world); updatePeople(world, now)
+        updateStatus(world); updateDriver(world); updatePeople(world, now)
         renderer?.draw(world, in: canvas, camera: camera, thermal: thermal, rattle: paused ? 0 : min(1, speed))
     }
     private func advance(_ world: World, by passed: Double, since: Double, real: Double) {
@@ -201,17 +206,20 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     }
     private func beginStroke(_ world: World) {
         holdTicks = 0
-        if palette.tool == Palette.inspect { inspect(at: start, world); return }
+        if palette.tool == Palette.inspect { if driving == 0 { inspect(at: start, world) }; return }
+        // A finger that slips off the pad must not swap the one being steered for another.
+        if (driving == DRIVE_UFO && palette.tool == T_PILOT) || (driving == DRIVE_PERSON && palette.tool == T_PLAY) { return }
         if level == nil { remember(world.snapshot()) }
-        if palette.tool >= T_LIGHTNING { use(at: start, world) }
+        if !Palette.isBrush(palette.tool) { use(at: start, world) }
     }
     private func use(at p: CGPoint, _ world: World) {
         let c = cell(at: p, world), now = CACurrentMediaTime()
-        sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool))
+        let done = sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool))
+        if palette.tool == T_PLAY, done == 0, now - saidCalm > 3 { saidCalm = now; news.push("gamecontroller.fill", Theme.accent, "Tap a person to become them") }
         if palette.tool == T_RAGE, peaceful, level == nil, now - saidCalm > 6 { saidCalm = now; news.push("heart.fill", Theme.good, "Wars are off. Turn them on in the menu") }
     }
     private func draw(to p: CGPoint, _ world: World) {
-        if palette.tool < T_LIGHTNING {
+        if Palette.isBrush(palette.tool) {
             let a = cell(at: last, world), b = cell(at: p, world)
             sand_paint(world.sim, a.x, a.y, b.x, b.y, Int32(palette.brush.radius), Int32(palette.tool))
         }
@@ -233,8 +241,45 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     }
 
     private func remember(_ data: Data) { undo.append(data); if undo.count > 12 { undo.removeFirst() }; undoButton.isEnabled = true }
-    private func undoStroke() { if let data = undo.popLast() { _ = load(data) }; undoButton.isEnabled = !undo.isEmpty }
-    private func clear() { guard let sandbox else { return }; remember(sandbox.snapshot()); sand_clear(sandbox.sim); stopWatching() }
+    /// Whoever is under control stays that way, if they are still about.
+    private func undoStroke() {
+        var d = SandDriver()
+        let kind = sandbox.map { Int(sand_driver($0.sim, &d)) } ?? DRIVE_NOTHING, key = sandbox.map { sand_driver_key($0.sim) } ?? 0
+        if let data = undo.popLast(), load(data), kind != DRIVE_NOTHING, let s = sandbox?.sim {
+            let x = Int32(d.x), y = Int32(d.y)
+            undid = kind == DRIVE_UFO ? sand_paint(s, x, y, x, y, 0, Int32(T_PILOT)) != 0 : sand_drive_again(s, key)
+        }
+        undoButton.isEnabled = !undo.isEmpty
+    }
+    private func clear() { guard let sandbox else { return }; remember(sandbox.snapshot()); sand_clear(sandbox.sim); forgetDriver(); stopWatching() }
+
+    // MARK: being somebody
+
+    /// The engine decides who is under control, this follows along: the pad, and a camera that keeps them in the middle.
+    private func forgetDriver() { driving = 0; driven = 0; pad.hide() }
+    private func updateDriver(_ world: World) {
+        var d = SandDriver()
+        let kind = Int(sand_driver(world.sim, &d)), view = canvas.bounds.size
+        if kind == DRIVE_NOTHING {
+            if driving == DRIVE_PERSON, sand_person(world.sim, driven, nil) == false { news.push("heart.slash.fill", Theme.bad, "\(drivenName) is gone") }
+            if driving != 0 { driving = 0; pad.hide() }
+            return
+        }
+        if kind != driving || d.id != driven {
+            zooming = !undid; undid = false; driving = kind; driven = d.id; stopWatching(); drivenName = "UFO"
+            if kind == DRIVE_PERSON { var p = SandPerson(); if sand_person(world.sim, d.id, &p) { drivenName = text(p.name) } }
+            if palette.time.speed > 2 { palette.time.set(1) }       // nobody can steer at 50x
+        }
+        var title = drivenName
+        if d.cargo > 0 { title += kind == DRIVE_UFO ? ", \(d.cargo) aboard" : ", \(d.cargo) \(text(d.load))" }
+        pad.show(d, title: title)
+        guard grip != .camera else { zooming = false; return }
+        let spot = CGPoint(x: (CGFloat(d.x) + 0.5) / CGFloat(world.width), y: (CGFloat(d.y) + 0.5) / CGFloat(world.height)), f = camera.frame(world, in: view), ease: CGFloat = 0.14
+        let at = CGPoint(x: f.minX + spot.x * f.width, y: f.minY + spot.y * f.height), wanted: CGFloat = kind == DRIVE_UFO ? 1.8 : 3
+        if camera.zoom >= wanted - 0.05 { zooming = false }
+        let closer = zooming ? camera.zoom + max(0.055, (wanted - camera.zoom) * 0.1) : camera.zoom
+        camera.place(spot, under: CGPoint(x: at.x + (view.width / 2 - at.x) * ease, y: at.y + (view.height / 2 - at.y) * ease), zoom: closer, world, in: view)
+    }
 
     // MARK: people
 
@@ -283,8 +328,9 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         let low = !person.isHidden && !ring.isHidden && ring.center.y < tall + 30
         person.frame = CGRect(x: c.midX - wide / 2, y: low ? c.maxY - tall - 10 : c.minY + 10, width: wide, height: tall)
         let top = c.minY + 10 + (person.isHidden || low ? 0 : tall + 8)
-        wholeButton.isHidden = camera.isWhole; wholeButton.frame = CGRect(x: c.maxX - 52, y: top, width: 40, height: 40)
-        news.place(x: c.midX, top: top, room: c.width - 116)
+        wholeButton.isHidden = camera.isWhole || driving != 0; wholeButton.frame = CGRect(x: c.maxX - 52, y: top, width: 40, height: 40)
+        pad.frame = c
+        news.place(x: c.midX, top: driving == 0 ? top : top + 52, room: c.width - 116)
     }
     private func showClans() {
         guard let world = sandbox, level == nil else { return }
@@ -325,16 +371,22 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         let switches = [CardView.Row(title: sound().title, icon: sound().icon, half: true, toggle: { Feedback.muted.toggle(); return sound() }),
                         CardView.Row(title: wars().title, icon: wars().icon, half: true, toggle: { [weak self] in self?.togglePeace(); return wars() })]
         func pour() -> (title: String, icon: String) { [("Pour a sprinkle", "drop"), ("Pour normally", "drop.fill"), ("Pour it solid", "square.fill")][flow] }
-        let pouring = CardView.Row(title: pour().title, icon: pour().icon, toggle: { [weak self] in self?.nextFlow(); return pour() })
+        let pouring = CardView.Row(title: pour().title, icon: pour().icon, half: true, toggle: { [weak self] in self?.nextFlow(); return pour() })
+        func hours() -> (title: String, icon: String) { [("Day and night", "sunset.fill"), ("Always day", "sun.max.fill"), ("Always night", "moon.stars.fill")][sky] }
+        let skies = CardView.Row(title: hours().title, icon: hours().icon, half: true, toggle: { [weak self] in self?.nextSky(); return hours() })
         let sizes = WorldSize.allCases.map { size -> CardView.Choice in
             let grid = size.grid(in: canvas.bounds.size)
             return CardView.Choice(title: size.name, picture: { WorldSize.picture(size, $0) }, chosen: sandbox.map { grid == ($0.width, $0.height) } ?? false) { [weak self] in self?.resize(to: size) }
         }
-        CardView(title: "Grainfall", tiles: tiles, choices: level == nil ? sizes : [], caption: "World size, and how big the grains look", rows: (level == nil ? scenes + [pouring] : []) + switches).show(in: view)
+        CardView(title: "Grainfall", tiles: tiles, choices: level == nil ? sizes : [], caption: "World size, and how big the grains look", rows: (level == nil ? scenes + [pouring, skies] : []) + switches).show(in: view)
     }
     private func togglePeace() {
         peaceful.toggle(); UserDefaults.standard.set(peaceful, forKey: "peaceful")
         for w in [sandbox, puzzle].compactMap({ $0 }) { sand_set_peaceful(w.sim, peaceful) }
+    }
+    private func nextSky() {
+        sky = (sky + 1) % 3; UserDefaults.standard.set(sky, forKey: "sky")
+        if let w = sandbox { sand_set_sky(w.sim, Int32(sky)) }
     }
     private func nextFlow() {
         flow = (flow + 1) % 3; UserDefaults.standard.set(flow, forKey: "flow")

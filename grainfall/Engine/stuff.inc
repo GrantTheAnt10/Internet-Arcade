@@ -33,18 +33,24 @@ static void growStem(Sand *s, int i) {
 
 /* The virus turns whatever it touches into more of itself, soft things sooner than hard ones, and sends threads through
    the air. Glass, hot things and acid stop it, frost puts it to sleep, fire runs through it faster than it can grow. */
+static bool virusProof(int t) { return t == M_GLASS || t == M_METAL || t == M_GOLD || t == M_EDGE || t == M_CLONER || t == M_DRAIN || t == M_ACID || t == M_CRYO; }
 static bool prey(const Sand *s, int j) {
     const Cell *c = &s->cells[j]; int t = c->type;
-    if (s->temp[j] > 90) return false;
-    if (t == M_EMPTY) { int near = 0; for (int q = 0; q < 8; q++) near += s->cells[j + s->d[q]].type == M_VIRUS; return near <= 2; }
-    if (t == M_VIRUS || t == M_GLASS || t == M_EDGE || t == M_CLONER || t == M_DRAIN || t == M_ACID || t == M_CRYO) return false;
-    return MAT[t].cls != GASEOUS && !(MAT[t].fuel && c->aux);
+    if (t == M_EMPTY || t == M_VIRUS || s->temp[j] > 90) return false;
+    return !virusProof(t) && MAT[t].cls != GASEOUS && !(MAT[t].fuel && c->aux);
 }
+// `vel` counts how many times it has been passed on. Each time it gets a little weaker, so one speck is good for a crater
+// and not for the whole world. Where there is nothing left to eat it withers.
+#define VIRUS_REACH 45
 static void infect(Sand *s, int i, int nb) {
-    bool food = false; for (int k = 0; k < 8 && !food; k += 2) food = prey(s, i + s->d[k]);
-    if (!food) return;
-    wake(s, i); if (s->temp[i] < -25 || !prey(s, nb)) return;
-    int t = s->cells[nb].type; if (chance(s, t ? (uint32_t)(620 / (1 + MAT[t].strength * .8f)) : 300)) put(s, nb, M_VIRUS);
+    Cell *c = &s->cells[i]; bool food = false; if (c->vel < VIRUS_REACH) for (int k = 0; k < 8 && !food; k += 2) food = prey(s, i + s->d[k]);
+    wake(s, i); if (!food) { if (chance(s, 3)) put(s, i, chance(s, 200) ? M_ASH : M_EMPTY); return; }
+    if (s->temp[i] < -25) return;
+    int t = s->cells[nb].type, tired = c->vel; bool creep = false;      // it creeps over what it feeds on, but does not fill the air
+    if (t == M_EMPTY && s->temp[nb] < 90) { int near = 0; for (int q = 0; q < 8; q++) { near += s->cells[nb + s->d[q]].type == M_VIRUS; creep |= prey(s, nb + s->d[q]); } creep = creep && near <= 2; }
+    if (!creep && !prey(s, nb)) return;
+    if (!chance(s, t ? (uint32_t)(50 / (1 + MAT[t].strength * .8f)) : 22)) return;
+    put(s, nb, M_VIRUS); s->cells[nb].vel = (uint8_t)(tired + 1);
 }
 
 // Bamboo shoots straight up in stalks two cells wide, each to a height of its own.
@@ -101,4 +107,60 @@ static bool setCement(Sand *s, int i, int nb) {         // wet cement is stone a
     wake(s, i); if (n->type == M_CEMENT && !n->aux && c->aux > 60 && chance(s, 300)) { n->aux = (uint8_t)(c->aux - 14); wake(s, nb); }     // damp creeps through the heap
     if (--c->aux) return false;
     put(s, i, M_STONE); return true;
+}
+
+/* Ants walk along anything they can hold on to, and dig through whatever is loose. They pack the earth beside a tunnel
+   so that it stays open. What grows, they eat, and there are more of them afterwards. `aux`: the way they are going. */
+static bool tasty(int t) { return t == M_PLANT || t == M_LEAF || t == M_SEED || t == M_SAWDUST || t == M_BAMBOO; }
+static bool loose(int t) { return t == M_SOIL || t == M_SAND || t == M_ASH || t == M_SNOW || t == M_SALT || t == M_GRAVEL; }
+static void crawl(Sand *s, int i) {
+    Cell *c = &s->cells[i]; wake(s, i); bool hold = false, wet = false;
+    for (int k = 0; k < 8; k++) { int j = i + s->d[k], t = s->cells[j].type; if (t && t != M_ANT && MAT[t].cls != GASEOUS) { if (MAT[t].cls == LIQUID) wet = true; else hold = true; } }
+    if (!hold || wet) { movePowder(s, i, false); return; }
+    if (!chance(s, 380)) return;
+    int way = c->aux & 7; if (chance(s, 110)) way = (way + (rnd(s) & 1024 ? 1 : 7)) & 7;
+    int j = i + s->d[way], t = s->cells[j].type; c->aux = (uint8_t)way;
+    if (t == M_EMPTY) {
+        bool grip = false; for (int k = 0; k < 8; k++) { int q = j + s->d[k], u = s->cells[q].type; if (q != i && u && u != M_ANT && MAT[u].cls != GASEOUS && MAT[u].cls != LIQUID) grip = true; }
+        if (grip) swapCells(s, i, j); else c->aux = (uint8_t)((way + (rnd(s) & 1024 ? 2 : 6)) & 7);
+        return;
+    }
+    bool wall = t == M_BLOCK && s->cells[j].aux == M_SOIL;
+    if (tasty(t) && !(MAT[t].fuel && s->cells[j].aux)) { if (chance(s, 300)) { put(s, j, M_ANT); s->cells[j].aux = (uint8_t)way; if (!chance(s, 260)) put(s, i, M_EMPTY); } return; }
+    if ((!loose(t) && !wall) || !chance(s, wall ? 40 : 420)) { if (!loose(t)) c->aux = (uint8_t)(rnd(s) >> 11 & 7); return; }
+    for (int k = 2; k <= 6; k++) if (k != 4) { int q = j + s->d[(way + k) & 7]; if (loose(s->cells[q].type)) { put(s, q, M_BLOCK); s->cells[q].aux = M_SOIL; } }
+    put(s, j, M_ANT); s->cells[j].aux = (uint8_t)way; put(s, i, M_EMPTY);
+}
+// Fish. `aux`: the top bit is the way they face (set = left), the rest is how long they can still do without water.
+static void swim(Sand *s, int i) {
+    Cell *c = &s->cells[i]; const int dg = s->d[s->g]; int side = s->d[(s->g + (c->aux & 128 ? 2 : 6)) & 7], water = 0; wake(s, i);
+    for (int k = 0; k < 8; k++) { int t = s->cells[i + s->d[k]].type; water += t == M_WATER || t == M_BRINE; if (tasty(t) && t != M_SAWDUST && water && chance(s, 60)) { put(s, i + s->d[k], chance(s, 200) ? M_FISH : M_WATER); if (s->cells[i + s->d[k]].type == M_FISH) s->cells[i + s->d[k]].aux = 100; return; } if (t == M_ANT && water) { put(s, i + s->d[k], M_WATER); return; } }
+    if (water < 2) {                                    // on dry land it flops about, and then no more
+        if (!(c->aux & 127)) c->aux |= 100;             // just put there
+        if (s->tick % 6 == 0 && (--c->aux & 127) == 0) { put(s, i, M_ASH); return; }
+        if (!isOpen(s, i + dg) && isOpen(s, i - dg) && chance(s, 60)) { int q = i - dg + (chance(s, 512) ? side : -side); swapCells(s, i, isOpen(s, q) ? q : i - dg); return; }
+        movePowder(s, i, false); return;
+    }
+    c->aux |= 127; if (!chance(s, 420)) return;
+    const int way = (s->g + (c->aux & 128 ? 2 : 6)) & 7; int j = i + side;
+    if (chance(s, 200)) j = i + s->d[(way + (chance(s, 512) ? 1 : 7) * (chance(s, 512) ? 1 : 2)) & 7];       // up or down, slanting or straight
+    int t = s->cells[j].type; if (t == M_WATER || t == M_BRINE) swapCells(s, i, j); else if (j == i + side || chance(s, 20)) c->aux ^= 128;
+}
+// Midas dust turns a dozen neighbours to gold and then itself. `aux` counts them.
+static bool gildable(int u) { return u && u != M_MIDAS && u != M_GOLD && u != M_EDGE && MAT[u].cls != GASEOUS; }
+static bool gild(Sand *s, int i, int nb) {
+    bool can = false; for (int k = 0; k < 8 && !can; k += 2) can = gildable(s->cells[i + s->d[k]].type);
+    const int down = i + s->d[s->g];
+    if (!can) { if (s->cells[down].type != M_GOLD) return false; wake(s, i); if (!chance(s, 200)) return false; Cell c = s->cells[i]; s->cells[i] = s->cells[down]; s->cells[down] = c; wake(s, down); return true; }      // sinks through what it has made
+    wake(s, i); if (!gildable(s->cells[nb].type) || !chance(s, 240)) return false;
+    put(s, nb, M_GOLD); if (++s->cells[i].aux < 12) return false;
+    put(s, i, M_GOLD); return true;
+}
+
+// The pull of a tornado on something flying, true if it has it. (x, y) of the event is where it touches the ground.
+#define FUNNEL 84
+static bool funnel(const Ent *b, float x, float y, float *vx, float *vy, int seed, uint32_t tick) {
+    float up = b->y - y, dx = x - b->x, wide = 5 + up * .24f; if (up < -4 || up > FUNNEL || fabsf(dx) > wide + 4) return false;
+    float spin = sinf((float)tick * .16f + (float)seed * .7f); if (up > FUNNEL - 8) { *vx += spin * .9f; return false; }        // thrown out at the top
+    *vx += (spin * wide * .16f + b->vx - dx * .05f - *vx) * .2f; *vy += (-1.3f - (float)(seed & 7) * .12f - *vy) * .14f; return true;
 }
