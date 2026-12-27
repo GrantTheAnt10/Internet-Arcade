@@ -24,7 +24,8 @@ struct Flash {
     private var size = (w: 0, h: 0, gw: 0, gh: 0), frame = 0
 
     init?(view: MTKView) {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(), let library = device.makeDefaultLibrary() else { return nil }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let library = try? device.makeLibrary(source: shaderSource, options: nil) else { return nil }
         self.device = device; self.queue = queue
         view.device = device
         view.colorPixelFormat = .bgra8Unorm

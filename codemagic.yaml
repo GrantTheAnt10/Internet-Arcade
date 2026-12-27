@@ -11,11 +11,6 @@ workflows:
         script: command -v xcodegen || brew install xcodegen
       - name: Test the engine
         script: make -j4 -C grainfall/Tests CC=clang test
-      - name: Make sure the Metal compiler is installed
-        script: |
-          # a separate download since Xcode 26; it has been known to hang, hence the 10 minute limit
-          xcrun metal --version >/dev/null 2>&1 || perl -e 'alarm 600; exec @ARGV' xcodebuild -downloadComponent MetalToolchain
-          xcrun metal --version
       - name: Build the app (unsigned)
         script: |
           set -eo pipefail
