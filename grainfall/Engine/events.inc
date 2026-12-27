@@ -1,5 +1,37 @@
 // Things that happen to a world: meteors, rain, tornadoes, visitors and a monster. Included by sand.c after folkart.inc.
-// They are kept in ents[] with the bombs and black holes, and like those are not saved with a scene.
+// They are kept in ents[] with the bombs and black holes, and saved with a scene as an
+// optional block at its very end: the records, how many, and "ENT1". The UFO somebody is flying is left to the app.
+#define ENT_BYTES 42
+static int entCount(const Sand *s) { int n = 0; for (int e = 0; e < s->nents; e++) n += !s->ents[e].mine; return n; }
+static size_t entSize(const Sand *s) { int n = entCount(s); return n ? (size_t)n * ENT_BYTES + 5 : 0; }
+static void putFix(uint8_t **o, float v) { int q = (int)(fmaxf(-30000, fminf(30000, v)) * 256); put16(o, (int16_t)(q & 0xffff)); put16(o, q >> 16); }
+static float getFix(const uint8_t **p) { int lo = get16(p) & 0xffff, hi = get16(p); return (float)(hi * 65536 + lo) / 256; }
+static void saveEnts(const Sand *s, uint8_t *o) {
+    int n = entCount(s); if (!n) return;
+    for (int e = 0; e < s->nents; e++) {
+        const Ent *b = &s->ents[e]; if (b->mine) continue;
+        put16(&o, b->kind); put16(&o, b->life); put16(&o, b->dir); put16(&o, b->act); put16(&o, b->got); put16(&o, b->clan); put16(&o, b->stuck);
+        putFix(&o, b->x); putFix(&o, b->y); putFix(&o, b->v); putFix(&o, b->vx); putFix(&o, b->vy); putFix(&o, b->hp); putFix(&o, b->most);
+    }
+    put8(&o, n); memcpy(o, "ENT1", 4);
+}
+static size_t entsAt(const uint8_t *p, size_t len) {     // the length of the block at the end of p, 0 without one
+    if (len < 5 || memcmp(p + len - 4, "ENT1", 4)) return 0;
+    size_t size = (size_t)p[len - 5] * ENT_BYTES + 5; return p[len - 5] && p[len - 5] <= MAX_ENTS && size <= len ? size : 0;
+}
+static float within(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+static void loadEnts(Sand *s, const uint8_t *p, size_t size, int ox, int oy) {       // untrusted: everything is clamped or dropped
+    for (int n = size ? (int)((size - 5) / ENT_BYTES) : 0; n > 0; n--) {
+        Ent b = {0}; b.kind = get16(&p); b.life = clamp(get16(&p), -3000, 5000); b.dir = get16(&p) < 0 ? -1 : 1; b.act = clamp(get16(&p), 0, 100); b.got = clamp(get16(&p), 0, 700); b.clan = get16(&p); b.stuck = clamp(get16(&p), -240, 240);
+        b.x = getFix(&p) + (float)ox; b.y = getFix(&p) + (float)oy; b.v = within(getFix(&p), -20, 20); b.vx = within(getFix(&p), -8, 8); b.vy = getFix(&p); b.hp = within(getFix(&p), -100, 4200); b.most = within(getFix(&p), 1, 4200);
+        if (b.clan < 0 || b.clan >= SAND_CLANS) b.clan = -1;
+        if (b.kind == T_UFO) { b.vy = within(b.vy + (float)oy, 8, (float)s->h); if (b.act == 2) b.act = 0; } else b.vy = within(b.vy, -8, 8);
+        if (b.kind == T_METEOR) b.vy = within(b.vy, .2f, 4);
+        if (b.kind == T_UFO) b.y = fmaxf(b.y, -10); if (b.kind == T_CLOUD) b.y = fmaxf(b.y, 12);       // into view, if the world got smaller
+        bool known = b.kind == T_BOMB || b.kind == T_NUKE || b.kind == T_HOLE || b.kind == T_VORTEX || (b.kind >= T_METEOR && b.kind <= T_MONSTER);
+        if (known && s->nents < MAX_ENTS && b.x > -60 && b.y > -60 && b.x < (float)s->w + 60 && b.y < (float)s->h + 60) s->ents[s->nents++] = b;
+    }
+}
 
 static bool upright(const Sand *s) { return s->g == 0 || s->g == 1 || s->g == 7; }
 static bool solidAt(const Sand *s, int x, int y) { if (x < 1 || x > s->w || y > s->h) return true; if (y < 1) return false; int c = cls(s, y * s->stride + x); return c == STATIC || c == POWDER; }

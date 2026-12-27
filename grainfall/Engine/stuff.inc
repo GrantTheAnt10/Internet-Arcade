@@ -53,7 +53,10 @@ static bool craves(const Sand *s, int j, bool strong) {
 static void infect(Sand *s, int i, int nb) {
     const bool strong = s->cells[i].vel; bool work = false;
     for (int k = 0; k < 8 && !work; k += 2) work = craves(s, i + s->d[k], strong);
-    if (!work) return;
+    if (!work) {                                        // only kept back by heat: look again when that is gone
+        for (int k = 0; k < 8; k += 2) { int j = i + s->d[k], q = s->cells[j].type; if (s->temp[j] >= 90 && q != M_VIRUS && (strong ? q != M_EDGE : !virusProof(q))) { wake(s, i); return; } }
+        return;
+    }
     wake(s, i); if ((s->temp[i] < -25 && !strong) || !craves(s, nb, strong)) return;
     int t = s->cells[nb].type; float hard = MAT[t].strength;
     if (!chance(s, t == M_EMPTY ? (strong ? 100 : 28) : t == M_ACID || t == M_VIRUS ? 300 : (uint32_t)(strong ? 200 / (1 + hard * .3f) : 60 / (1 + hard * .8f)))) return;

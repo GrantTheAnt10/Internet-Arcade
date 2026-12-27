@@ -914,10 +914,14 @@ static size_t townSize(const Sand *s);
 static void saveTown(const Sand *s, uint8_t *o);
 static bool townValid(const uint8_t *p, size_t len);
 static void loadTown(Sand *s, const uint8_t *p, size_t len, int ox, int oy);
-size_t sand_save_size(const Sand *s) { return 8 + (size_t)(s->w * s->h) * 5 + townSize(s); }
+static size_t entSize(const Sand *s);
+static void saveEnts(const Sand *s, uint8_t *o);
+static size_t entsAt(const uint8_t *p, size_t len);
+static void loadEnts(Sand *s, const uint8_t *p, size_t size, int ox, int oy);
+size_t sand_save_size(const Sand *s) { return 8 + (size_t)(s->w * s->h) * 5 + townSize(s) + entSize(s); }
 void sand_save(const Sand *s, uint8_t *o) {
     memcpy(o, MAGIC, 4); o[4] = (uint8_t)s->w; o[5] = (uint8_t)(s->w >> 8); o[6] = (uint8_t)s->h; o[7] = (uint8_t)(s->h >> 8); o += 8;
-    size_t n = (size_t)(s->w * s->h), k = 0; saveTown(s, o + n * 5);        // one plane per field, which compresses far better
+    size_t n = (size_t)(s->w * s->h), k = 0; saveTown(s, o + n * 5); saveEnts(s, o + n * 5 + townSize(s));        // one plane per field, which compresses far better
     for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++, k++) {
         int i = at(s, x, y); int T = (int)lrintf(fmaxf(-300, fminf(8000, s->temp[i])));
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
@@ -942,7 +946,8 @@ void sand_save(const Sand *s, uint8_t *o) {
 bool sand_load(Sand *s, const uint8_t *p, size_t len) {
     if (len < 8 || memcmp(p, MAGIC, 4)) return false;
     int w = p[4] | p[5] << 8, h = p[6] | p[7] << 8; size_t n = (size_t)w * (size_t)h;
-    if (!w || !h || len < 8 + n * 5 || !townValid(p + 8 + n * 5, len - 8 - n * 5)) return false;
+    if (!w || !h || len < 8 + n * 5) return false;
+    const size_t ents = entsAt(p + 8 + n * 5, len - 8 - n * 5); len -= ents; if (!townValid(p + 8 + n * 5, len - 8 - n * 5)) return false;
     p += 8; sand_clear(s);
     int ox = (s->w - w) / 2, oy = s->h - h;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -954,7 +959,7 @@ bool sand_load(Sand *s, const uint8_t *p, size_t len) {
         if (p[k] == M_VIRUS && p[2 * n + k] & 32) s->cells[i].vel = 1;
         s->temp[i] = (float)(int16_t)(p[3 * n + k] | p[4 * n + k] << 8);
     }
-    loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy);
+    loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy); loadEnts(s, p + len - 8, ents, ox, oy);
     memset(s->hotNext, 1, (size_t)(s->cw * s->ch));
     return true;
 }

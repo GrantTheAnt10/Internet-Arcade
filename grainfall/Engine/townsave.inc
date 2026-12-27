@@ -28,7 +28,7 @@ static void saveTown(const Sand *s, uint8_t *o) {
         const Folk *p = &s->folk[k]; put16(&o, (int)p->x); put16(&o, (int)p->y); put24(&o, p->age); put24(&o, p->span); put8(&o, p->clan); put8(&o, p->name); put8(&o, p->trait); put8(&o, p->look); put8(&o, p->load); put8(&o, p->count);
         put8(&o, (int)p->hp); put8(&o, (int)p->anger); put16(&o, p->kills); put16(&o, placeOf(s, p->mate)); put8(&o, p->warrior); put8(&o, p->rage / 4); put8(&o, p->sad / 10);
     }
-    for (int k = 0; k < s->nlots; k++) { const Lot *b = &s->lots[k]; put16(&o, b->x); put16(&o, b->base); put8(&o, b->clan); put8(&o, b->stage); put8(&o, b->floors); put8(&o, b->look); put8(&o, b->theme); put8(&o, b->keep); put8(&o, b->done); }
+    for (int k = 0; k < s->nlots; k++) { const Lot *b = &s->lots[k]; put16(&o, b->x); put16(&o, b->base); put8(&o, b->clan); put8(&o, b->stage); put8(&o, b->floors); put8(&o, b->look); put8(&o, b->theme); put8(&o, b->keep); put8(&o, b->done | (b->hurt ? 2 : 0)); }
 }
 static bool townValid(const uint8_t *p, size_t len) {
     if (!len) return true;
@@ -50,7 +50,7 @@ static void loadLot(Sand *s, int x, int base, int clan, int stage, int floors, i
     Lot *b = &s->lots[s->nlots++]; *b = (Lot){.x = (int16_t)x, .base = (int16_t)base, .clan = (uint8_t)clan, .look = (uint8_t)look, .theme = (uint8_t)(theme < M_COUNT ? theme : 0), .keep = (uint8_t)clamp(keep, 0, 120)};
     int most = maxFloors(b); if (floors > most) floors = most;
     if (floors <= 0 || stage <= AGE_TOWN) { floors = 0; if (stage > AGE_TOWN) stage = AGE_TOWN; }
-    b->stage = (uint8_t)stage; b->floors = (uint8_t)floors; b->top = (int16_t)lotTop(b); drawPlan(s, b, false); b->done = true; inspect(s, b); b->done = done || !b->walls;
+    b->stage = (uint8_t)stage; b->floors = (uint8_t)floors; b->top = (int16_t)lotTop(b); drawPlan(s, b, false); b->done = true; inspect(s, b); b->done = done || !b->walls; b->hurt = b->done;       // it may have been cut a moment before
 }
 static Folk *loadFolk(Sand *s, int x, int y, int look, int load, int count) {
     if (x < 1 || y < 1 || x > s->w || y > s->h || s->nfolk >= MAX_FOLK) return NULL;
@@ -97,7 +97,7 @@ static void loadTown(Sand *s, const uint8_t *p, size_t len, int ox, int oy) {   
     }
     for (int k = 0; k < s->nfolk; k++) { int m = mate[k]; if (m >= 0 && m < nf && idAt[m] != s->folk[k].id) s->folk[k].mate = idAt[m]; }
     for (int k = 0; k < SAND_CLANS; k++) if (leader[k] >= 0 && leader[k] < nf) { const Folk *f = byId(s, idAt[leader[k]]); if (f && f->clan == k) s->clans[k].leader = f->id; }
-    for (int k = 0; k < nl; k++) { int x = get16(&p) + ox, base = get16(&p) + oy; loadLot(s, x, base, p[0] < RUIN && s->clans[p[0]].used ? p[0] : RUIN, p[1], p[2], p[3], p[4], p[5], p[6]); p += LOT_BYTES - 4; }
+    for (int k = 0; k < nl; k++) { int x = get16(&p) + ox, base = get16(&p) + oy, had = s->nlots; loadLot(s, x, base, p[0] < RUIN && s->clans[p[0]].used ? p[0] : RUIN, p[1], p[2], p[3], p[4], p[5], p[6] & 1); if (s->nlots > had && p[6] & 2) s->lots[had].hurt = 1; p += LOT_BYTES - 4; }
     countClans(s); digLines(s);
     for (int k = 0; k < SAND_CLANS; k++) if (s->clans[k].used && !s->clans[k].pop) vanish(s, k);      // everybody fell off the edge of a smaller world
     s->nnews = 0;

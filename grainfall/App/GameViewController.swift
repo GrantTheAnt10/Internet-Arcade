@@ -14,6 +14,8 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var level: Int?
     private var undo: [Data] = [], pendingImport: URL?
     private var paused = false, thermal = false, gravity: Int32 = 0, won = false
+    private var wonFirst = false, cardDue = false       // the solved card waits until no other card or sheet is in the way
+    private var beforeStroke: Data?                     // kept for undo once the stroke has changed something
     private var peaceful = UserDefaults.standard.bool(forKey: "peaceful")
     /// How thickly the brush pours: 0 a sprinkle, 1 normal, 2 solid.
     private var sky = UserDefaults.standard.integer(forKey: "sky")      // see sand_set_sky
@@ -25,6 +27,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private var clock = 0.0, fingerTime = 0.0, owed = 0.0
     private var meterTime = 0.0, meterSteps = 0.0, meter: Double?
     private var speed: Double { palette.time.speed }
+    private var sandboxPaused = false
     private var sandboxSpeed: Double?               // kept while a level is played, which starts at normal speed
 
     // Fingers. One draws, two move the camera. A stroke waits a moment for a possible second finger before it leaves anything behind.
@@ -157,7 +160,9 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         palette.time.real = slow ? smooth : nil
     }
 
-    func setActive(_ on: Bool) { canvas.isPaused = !on; clock = CACurrentMediaTime(); owed = 0; fingerTime = 0; meterTime = 0; meterSteps = 0; if !on { fingers = []; grip = .none } }
+    /// Watching a town grow is not idling, so the screen only goes dark on a paused game.
+    private func stayAwake() { UIApplication.shared.isIdleTimerDisabled = !canvas.isPaused && !paused }
+    func setActive(_ on: Bool) { canvas.isPaused = !on; stayAwake(); clock = CACurrentMediaTime(); owed = 0; fingerTime = 0; meterTime = 0; meterSteps = 0; if !on { fingers = []; grip = .none } }
     func autosave() { if let sandbox { SceneStore.saveCurrent(sandbox) } }
 
     private func readTilt() {
@@ -186,7 +191,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if finger.phase == .ended, let world {              // quick taps and flicks are not lost
             if grip == .waiting { beginStroke(world); draw(to: finger.location(in: canvas), world) } else if grip == .drawing { draw(to: finger.location(in: canvas), world) }
         }
-        if fingers.isEmpty { grip = .none } else if grip == .camera, fingers.count >= 2 { startPinch() } else { grip = .spent }
+        if fingers.isEmpty { grip = .none; beforeStroke = nil } else if grip == .camera, fingers.count >= 2 { startPinch() } else { grip = .spent }
     }
     /// 60 times a second, whatever the speed of the world.
     private func touch(_ world: World) {
@@ -209,14 +214,17 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         if palette.tool == Palette.inspect { if driving == 0 { inspect(at: start, world) }; return }
         // A finger that slips off the pad must not swap the one being steered for another.
         if (driving == DRIVE_UFO && palette.tool == T_PILOT) || (driving == DRIVE_PERSON && palette.tool == T_PLAY) { return }
-        if level == nil { remember(world.snapshot()) }
-        if !Palette.isBrush(palette.tool) { use(at: start, world) }
+        beforeStroke = level == nil ? world.snapshot() : nil
+        if Palette.isBrush(palette.tool) { changed() } else { use(at: start, world) }
     }
+    /// A stroke that did nothing is nothing to undo.
+    private func changed() { if let data = beforeStroke { beforeStroke = nil; remember(data) } }
     private func use(at p: CGPoint, _ world: World) {
         let c = cell(at: p, world), now = CACurrentMediaTime()
         let done = sand_paint(world.sim, c.x, c.y, c.x, c.y, 0, Int32(palette.tool))
         if palette.tool == T_PLAY, done == 0, now - saidCalm > 3 { saidCalm = now; news.push("gamecontroller.fill", Theme.accent, "Tap a person to become them") }
         if palette.tool == T_RAGE, peaceful, level == nil, now - saidCalm > 6 { saidCalm = now; news.push("heart.fill", Theme.good, "Wars are off. Turn them on in the menu") }
+        if done != 0 { changed() }
     }
     private func draw(to p: CGPoint, _ world: World) {
         if Palette.isBrush(palette.tool) {
@@ -344,6 +352,7 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     // MARK: top bar and menu
 
     private func refreshBar() {
+        stayAwake()
         let left = level == nil ? [menuButton, undoButton] : [menuButton, restartButton]
         let right = level == nil ? [] : [hintButton], clock = [pauseButton] + (paused ? [stepButton] : [])
         if left != barLeft || right != barRight {
@@ -479,14 +488,14 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
         guard let info = sand_level_info(Int32(index))?.pointee else { return }
         let w = puzzle ?? World(width: Int(LEVEL_W), height: Int(LEVEL_H))
         let entering = level != index
-        if entering { if level == nil { sandboxSpeed = speed }; palette.time.set(1) }
+        if entering { if level == nil { sandboxSpeed = speed; sandboxPaused = paused }; palette.time.set(1) }
         level = index; sand_set_peaceful(w.sim, peaceful); sand_level_start(w.sim, Int32(index)); if entering { freshView() }
-        puzzle = w; won = false; paused = false
+        puzzle = w; won = false; cardDue = false; paused = false
         if entering { palette.show([info.tools.0, info.tools.1, info.tools.2].map(Int.init).filter { $0 != 0 }) }
         refreshBar(); view.setNeedsLayout()
     }
     private func leaveLevel() {
-        level = nil; puzzle = nil; freshView(); paused = false
+        level = nil; puzzle = nil; freshView(); paused = sandboxPaused; sandboxPaused = false
         if let v = sandboxSpeed { sandboxSpeed = nil; palette.time.set(v) }
         palette.show(nil); refreshBar(); view.setNeedsLayout()
     }
@@ -494,11 +503,15 @@ final class GameViewController: UIViewController, MTKViewDelegate, UIDocumentPic
     private func updateGoal(_ world: World) {
         if let level, let info = sand_level_info(Int32(level))?.pointee { pill.show("flag.fill", Theme.good, "\(level + 1). \(String(cString: info.title))", String(cString: info.goal), progress: CGFloat(sand_level_progress(world.sim))) }
         for slot in 0 ..< Int(LEVEL_TOOLS) { palette.setRemaining(slot, Int(sand_level_left(world.sim, Int32(slot)))) }
-        guard !won, let level, sand_level_won(world.sim), presentedViewController == nil else { return }
-        won = true; Progress.beaten.insert(level); feedback.won()
-        let last = level + 1 >= Int(sand_level_count())
-        let next = last ? [] : [CardView.Row(title: "Next level", icon: "arrow.right", style: .main) { [weak self] in self?.play(level + 1) }]
-        CardView(title: last ? "That's the whole campaign" : "Solved!", rows: next + [CardView.Row(title: "Keep watching", icon: "eye.fill") {}, CardView.Row(title: "Back to sandbox", icon: "house.fill") { [weak self] in self?.leaveLevel() }]).show(in: view)
+        guard let level else { return }
+        if !won, sand_level_won(world.sim) { won = true; cardDue = true; wonFirst = Progress.beaten.insert(level).inserted; feedback.won() }
+        guard cardDue, presentedViewController == nil, !view.subviews.contains(where: { $0 is CardView }) else { return }
+        cardDue = false
+        let count = Int(sand_level_count()), beaten = Progress.beaten
+        let unsolved = (1 ..< count).map { (level + $0) % count }.first { !beaten.contains($0) }      // from the start again after the last
+        let following = wonFirst ? unsolved : level + 1 < count ? level + 1 : unsolved      // playing old levels again goes through them in order
+        let next = following.map { n in [CardView.Row(title: "Next level", icon: "arrow.right", style: .main) { [weak self] in self?.play(n) }] } ?? []
+        CardView(title: unsolved == nil && following == nil ? "That's the whole campaign" : "Solved!", rows: next + [CardView.Row(title: "Keep watching", icon: "eye.fill") {}, CardView.Row(title: "Back to sandbox", icon: "house.fill") { [weak self] in self?.leaveLevel() }]).show(in: view)
     }
 
     // MARK: demo scenes for the screenshots CI takes

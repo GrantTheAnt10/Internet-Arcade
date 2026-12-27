@@ -94,7 +94,7 @@ final class Palette: UIView, UIScrollViewDelegate {
         buttons = (tools ?? Palette.groups.flatMap { $0.tools }).map(make); buttons.forEach(scroll.addSubview)
         if tools == nil { let e = make(M_EMPTY); addSubview(e); eraser = e }
         tabs.forEach { $0.isHidden = tools != nil }
-        scroll.contentOffset = .zero
+        scroll.contentOffset = .zero; mark(0)
         setNeedsLayout(); select(tools?.first ?? M_SAND)
     }
     private func make(_ tool: Int) -> ToolButton {

@@ -18,7 +18,7 @@
 #define RUIN SAND_CLANS     // owner of a lot nobody lives on
 
 enum { P_NONE, P_WALL, P_ROOF, P_GLASS, P_DOOR, P_FOOT, P_CLOTH, P_TRIM };      // low 3 bits of a plan byte; the rest numbers the window
-enum { IDLE, FETCH, DIG, HAUL, BUILD, HOME, INSIDE, FLEE, MOVE, FIGHT, MARCH, ACT, TRADE, ENTER };
+enum { IDLE, FETCH, DIG, HAUL, BUILD, HOME, INSIDE, FLEE, MOVE, FIGHT, MARCH, ACT, TRADE, ENTER, DOUSE };
 #define DOOR_OPEN 16        // ticks a door takes to open
 #define VEIL 14             // ticks it takes to step through it
 enum { DANCE, MOURN, WAVE, TALK, PLAY, SIT, GAZE, YIELD, ACTS };
@@ -212,30 +212,33 @@ static void fall(Sand *s, int i) {
     fling(s, i, frnd(s) * .4f - .2f, 0);
 }
 // A damaged building: whatever no longer hangs together with the ground comes down, and so does everything above a floor
-// that has lost most of its walls.
+// that has lost most of its walls, unless it is still being built or enlarged: that has holes for other reasons.
 static bool settle(Sand *s, const Lot *b) {
     uint8_t held[512 * LOT]; const int rows = b->base - b->top + 1;       // 60 floors at most, see maxFloors()
     if (rows > 512) return false;
     int weak = rows; bool fell = false, more = true;
 #define PIECE(x, up) (built(s, (b->base - (up)) * s->stride + b->x + (x)))
+#define HARD(x, up) (cls(s, (b->base - (up)) * s->stride + b->x + (x)) == STATIC)       // parts of the old house carry the new one
     memset(held, 0, (size_t)(rows * LOT));
     for (int up = 0; up < rows; up++) {
         int want = 0, have = 0;
         for (int x = 0; x < LOT; x++) {
-            int p = s->plan[(b->base - up) * s->stride + b->x + x] & 7; if (solidPlan(p) || p == P_GLASS) { want++; have += PIECE(x, up); }
-            if (PIECE(x, up) && firm(s, b->x + x, b->base - up + 1)) held[up * LOT + x] = 1;       // stands on something
+            int p = s->plan[(b->base - up) * s->stride + b->x + x] & 7; if (solidPlan(p)) { want++; have += PIECE(x, up); }        // windows carry nothing, and many towns have none
+            int q = b->base - up + 1 > s->h ? 0 : s->plan[(b->base - up + 1) * s->stride + b->x + x] & 7;
+            if (HARD(x, up) && !solidPlan(q) && q != P_GLASS && firm(s, b->x + x, b->base - up + 1)) held[up * LOT + x] = 1;       // stands on something that is not part of the building
         }
-        if (have * 3 < want) { weak = up; break; }
+        if (b->done && have * 3 < want) { weak = up; break; }
     }
     while (more) {
         more = false;
         for (int pass = 0; pass < 2; pass++) for (int n = 0; n < weak * LOT; n++) {
-            int q = pass ? weak * LOT - 1 - n : n, x = q % LOT, up = q / LOT; if (held[q] || !PIECE(x, up)) continue;
+            int q = pass ? weak * LOT - 1 - n : n, x = q % LOT, up = q / LOT; if (held[q] || !HARD(x, up)) continue;
             for (int dy = -1; dy <= 1 && !held[q]; dy++) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < LOT && up + dy >= 0 && up + dy < weak && held[(up + dy) * LOT + x + dx]) { held[q] = 1; more = true; break; }
         }
     }
     for (int up = 0; up < rows && s->ndebris < MAX_DEBRIS * 3 / 4; up++) for (int x = 0; x < LOT; x++) if ((up >= weak || (up < weak && !held[up * LOT + x])) && PIECE(x, up)) { fall(s, (b->base - up) * s->stride + b->x + x); fell = true; }
 #undef PIECE
+#undef HARD
     return fell;
 }
 static void removeLot(Sand *s, int k) {

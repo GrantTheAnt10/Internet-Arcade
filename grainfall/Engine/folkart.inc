@@ -73,6 +73,7 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
         case AGE_CITY: case AGE_METROPOLIS: hat = works ? rgb(255, 206, 40) : p->warrior ? rgb(86, 104, 84) : p->look & 1 ? mix(shirt, rgb(0, 0, 0), 70) : hair; break;
         case AGE_FUTURE: hat = works ? rgb(255, 206, 40) : p->warrior || p->look & 1 ? rgb(238, 242, 250) : hair;
     }
+    if (p->job == DOUSE) hat = rgb(226, 44, 34);
     if (p->hurt > 6) shirt = skin = rgb(255, 255, 255);
     else if (p->rage || p->anger > 70) skin = mix(skin, rgb(255, 40, 30), 130);
     else if (p->sick) skin = mix(skin, rgb(140, 220, 60), 150);
@@ -89,7 +90,7 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
     }
     if ((act == DANCE || act == PLAY) && beat % 3 == 0 && !p->air) Y--;
 #define AT(c, r, col) dot(s, px, X + rx * (c) + ux * (r), Y + ry * (c) + uy * (r), col)
-    int walk = (int)((s->tick / 5 + p->look) & 1); bool there = abs(p->tx - (int)p->x) <= 1, moving = works || p->job == FLEE || p->job == HOME || (p->job == ENTER && !there) || p->job == MOVE || p->job == TRADE || (p->job == ACT && !there && act != YIELD) || (p->job == IDLE && p->stroll > 0 && !there);
+    int walk = (int)((s->tick / 5 + p->look) & 1); bool there = abs(p->tx - (int)p->x) <= 1, moving = works || p->job == FLEE || (p->job == DOUSE && !there) || p->job == HOME || (p->job == ENTER && !there) || p->job == MOVE || p->job == TRADE || (p->job == ACT && !there && act != YIELD) || (p->job == IDLE && p->stroll > 0 && !there);
     bool arms = (p->count && !p->warrior) || p->air || p->climb || p->ladder || act == YIELD || (act == DANCE && beat & 1);
     if (p->timer > 0 && p->job == IDLE) moving = false;
     if (p->job == MARCH || p->job == FIGHT) moving = !p->swing && !(p->foe && p->job == MARCH);
@@ -113,6 +114,7 @@ static void drawPerson(Sand *s, uint32_t *px, const Folk *p, bool thermal) {
     } else if (act == YIELD) { AT(-2, 4, skin); AT(-2, 5, skin); AT(2, 4, skin); AT(2, 5, skin); if (p->id % 3 == 0) { for (int r = 4; r < 9; r++) AT(3, r, rgb(170, 130, 90)); for (int r = 7; r < 9; r++) for (int c = 4; c < 7; c++) AT(c, r + ((c + beat) & 1), rgb(250, 250, 255)); } }
     else if (arms) { AT(-2, 4, skin); AT(2, 4, skin); }
     else if (act == WAVE) { AT(2, beat & 1 ? 5 : 4, skin); AT(3, beat & 1 ? 6 : 5, skin); }
+    else if (p->job == DOUSE) { if (hoses(s, p)) { AT(2 * p->face, 3, skin); AT(3 * p->face, 3, rgb(255, 210, 60)); AT(4 * p->face, 4, rgb(200, 206, 220)); } else { AT(2 * p->face, 3 + (p->swing > 2), skin); for (int c = 2; c < 5; c++) AT(c * p->face, 2 + (p->swing > 2) * 3, rgb(150, 160, 180)); } }
     else if (p->job == BUILD || p->job == DIG) { AT(2 * p->face, 2 + walk * 2, rgb(200, 206, 220)); AT(3 * p->face, 2 + walk * 3, rgb(200, 206, 220)); }     // swinging a tool
     if (p->count && !p->warrior) { uint32_t m = shade(p->load, 0, 12, X, Y, s->tick); int top = boss ? 8 : 6; for (int c = -1; c <= 1; c++) { AT(c, top, m); if (p->count > 5) AT(c, top + 1, mix(m, rgb(255, 255, 255), 50)); } }
 #undef AT

@@ -228,6 +228,83 @@ static void ruinsTest(void) {                           // buildings behave like
     for (int y = b->top; y <= b->base; y++) for (int x = b->x; x < b->x + LOT; x++) { int i = y * s->stride + x, p = s->plan[i] & 7; if (solidPlan(p) || p == P_GLASS) lay(s, i, p == P_GLASS ? M_GLASS : M_METAL, p); }
     inspect(s, b); block(s, b->x - 1, b->base - 12, b->x + LOT - 1, b->base - 9, M_EMPTY); go(s, 600); int hang = 0; for (int y = b->top; y < b->base - 24; y++) for (int x = b->x; x < b->x + LOT; x++) hang += built(s, y * s->stride + x); CHECK(!hang, "%d cells of a tower stay up without a middle", hang); sand_free(s);
 }
+static void brigadeTest(void) {                         // a house on fire: somebody comes and puts it out
+    int saved = 0, came = 0, had = 0, kept = 0;
+    for (int seed = 1; seed <= 6; seed++) {
+        Sand *s = hamlet(seed, 200); if (!s->nlots) { sand_free(s); continue; }
+        Lot *b = &s->lots[0]; for (int y = b->base - 5; y <= b->base; y++) for (int x = b->x; x < b->x + LOT; x++) if (built(s, y * s->stride + x) && s->cells[y * s->stride + x].type != M_GLASS) { put(s, y * s->stride + x, M_WOOD); ignite(s, y * s->stride + x); }
+        for (int q = 0; q < s->nlots; q++) had += s->lots[q].have;
+        int crew = 0; for (int k = 0; k < 2400; k++) { sand_step(s); news(s); *said = 0; if (k % 60 == 0) sane(s, "fire"); int n = 0; for (int q = 0; q < s->nfolk; q++) n += s->folk[q].job == DOUSE; if (n > crew) crew = n; }
+        int lit = 0; for (int i = 0; i < s->n; i++) lit += s->cells[i].type != M_EDGE && MAT[s->cells[i].type].fuel && s->cells[i].aux; for (int q = 0; q < s->nlots; q++) kept += s->lots[q].have;
+        came += crew > 0; saved += !lit; go(s, 1000); for (int q = 0; q < s->nfolk; q++) CHECK(s->folk[q].job != DOUSE || lit, "still pouring water on nothing"); sand_free(s);
+    }
+    CHECK(came >= 5 && saved >= 5 && kept * 10 > had * 7, "fire brigade: came %d of 6 times, put it out %d times, %d of %d cells kept", came, saved, kept, had);
+}
+static int standsUp(Sand *s) { int n = 0; for (int q = 0; q < s->nlots; q++) for (int y = s->lots[q].top; y <= s->lots[q].base; y++) for (int x = s->lots[q].x; x < s->lots[q].x + LOT; x++) n += built(s, y * s->stride + x); return n; }
+static Sand *tower(bool glass, int style) {
+    Sand *s = sand_create(120, 200, 3); block(s, 0, 189, 119, 199, M_STONE); loadLot(s, 50, 189, RUIN, AGE_CITY, 8, style, M_BRICK, 0, false); Lot *b = &s->lots[0];
+    for (int y = b->top; y <= b->base; y++) for (int x = b->x; x < b->x + LOT; x++) { int i = y * s->stride + x, p = s->plan[i] & 7; if (solidPlan(p) || (glass && p == P_GLASS)) lay(s, i, p == P_GLASS ? M_GLASS : M_BRICK, p); }
+    inspect(s, b); go(s, 30); return s;
+}
+static Sand *again(Sand *s) { size_t n = sand_save_size(s); uint8_t *d = malloc(n); sand_save(s, d); Sand *o = sand_create(s->w, s->h, 9); CHECK(sand_load(o, d, n), "own scene refused"); free(d); sand_free(s); return o; }
+static void hangTest(void) {                            // nothing hangs in the air, and nothing falls that should stand
+    for (int style = 0; style < 6; style++) for (int hit = 0; hit < 3; hit++) {       // a scratch, with and without windows
+        Sand *s = tower(hit == 2, style); Lot *b = &s->lots[0]; int was = standsUp(s), y = b->base - (hit ? 30 : 4); sand_paint(s, b->x + 1, y, b->x + 1, y, 1, M_EMPTY); go(s, 600);
+        int now = standsUp(s); CHECK(now * 10 > was * 9, "style %d: a scratch took %d of %d cells", style, was - now, was); sand_free(s);
+    }
+    for (int way = 0; way < 6; way++) {                 // cut in two: slowly, at once, saved, tilted, over a crater
+        Sand *s = tower(true, 3); int x0 = s->lots[0].x - 2, base = s->lots[0].base, was = standsUp(s), y = base - 14;
+        if (way == 3 || way == 4) sand_set_gravity(s, way == 3 ? 2 : 4);
+        if (way == 5) block(s, x0 - 8, base, x0 + LOT + 8, 199, M_EMPTY);
+        else for (int x = x0; x < x0 + LOT + 3; x++) { sand_paint(s, x, y, x, y, 0, M_EMPTY); sand_paint(s, x, y - 1, x, y - 1, 0, M_EMPTY); if (way < 2) go(s, way * 12 + 4); }
+        if (way == 2) s = again(s); if (way == 3 || way == 4) { go(s, 300); sand_set_gravity(s, 0); }
+        go(s, 1500); int now = standsUp(s); CHECK(now * 3 < was, "cut in two, way %d: %d of %d cells still up", way, now, was); sand_free(s);
+    }
+}
+static void growingTest(void) {                         // saving and loading does not knock down what is being enlarged, nor does losing one brick
+    int saves = 0, fell = 0, chipped = 0;
+    for (int seed = 1; seed <= 6; seed++) {
+        Sand *s = sand_create(196, 290, (uint32_t)seed); block(s, 0, 280, 195, 289, M_STONE); for (int k = 0; k < 6; k++) put1(s, 60 + k * 12, 276, T_FOLK);
+        for (int t = 0; t < 40000; t++) {
+            if (t % 200 == 0) { int x = 20 + t / 200 * 37 % 156; sand_paint(s, x - 8, 60, x + 8, 60, 3, M_BRICK); } sand_step(s); news(s); *said = 0; if (t % 1200 != 1199) continue;
+            size_t n = sand_save_size(s); uint8_t *d = malloc(n); sand_save(s, d);
+            for (int way = 0; way < 2; way++) {
+                Sand *o = sand_create(196, 290, 9); sand_load(o, d, n); int had[MAX_LOTS], lots = o->nlots; for (int q = 0; q < lots; q++) had[q] = o->lots[q].have;
+                if (way) for (int q = 0; q < lots; q++) { const Lot *b = &o->lots[q]; if (b->done) continue; for (int i = b->top * o->stride + b->x, k = 0; i < (b->base + 1) * o->stride; i++) if (i % o->stride >= b->x && i % o->stride < b->x + LOT && built(o, i) && !k++) put(o, i, M_EMPTY); }
+                go(o, 400); for (int q = 0; q < lots && q < o->nlots; q++) { bool gone = o->lots[q].have < had[q] - 30; saves++; if (way) chipped += gone; else fell += gone; } sand_free(o);
+            }
+            free(d);
+        }
+        sand_free(s);
+    }
+    printf("of %d buildings %d fell after loading, %d after losing a brick\n", saves, fell, chipped);
+    CHECK(saves > 200 && fell <= saves / 200 && chipped <= saves / 200, "of %d buildings %d fell after loading, %d after losing a brick", saves, fell, chipped);
+    Sand *s = sand_create(196, 247, 1); put1(s, 90, 31, T_UFO); put1(s, 90, 32, T_CLOUD); go(s, 5); size_t n = sand_save_size(s); uint8_t *d = malloc(n); sand_save(s, d); Sand *o = sand_create(112, 141, 1); CHECK(sand_load(o, d, n) && o->nents == 2 && o->ents[0].y >= -10 && o->ents[1].y >= 10, "events lost in a smaller world"); free(d); sand_free(s); sand_free(o);
+}
+static void lastingTest(void) {                         // the virus waits out the heat, events survive a save, people mind the lava
+    for (int seed = 1; seed <= 6; seed++) {
+        Sand *s = sand_create(160, 160, (uint32_t)seed); block(s, 0, 150, 159, 159, M_METAL); block(s, 78, 147, 82, 149, M_VIRUS); if (seed > 3) for (int i = 0; i < s->n; i++) if (s->cells[i].type == M_VIRUS) s->cells[i].vel = 1;
+        go(s, 120); for (int k = 0; k < 2; k++) { sand_paint(s, 80, 146, 80, 146, 12, T_HEAT); sand_step(s); } int was = sand_count(s, M_VIRUS); go(s, 3600); CHECK(was < 10 || sand_count(s, M_VIRUS) > was * 3 / 2, "warmed virus: %d, then %d", was, sand_count(s, M_VIRUS)); sand_free(s);
+    }
+    static const int KINDS[] = {T_BOMB, T_NUKE, T_HOLE, T_VORTEX, T_METEOR, T_CLOUD, T_TORNADO, T_UFO, T_MONSTER};
+    for (int k = 0; k < 9; k++) for (int folk = 0; folk < 2; folk++) {
+        Sand *s = sand_create(200, 200, 5); block(s, 0, 190, 199, 199, M_STONE); if (folk) for (int q = 0; q < 4; q++) put1(s, 20 + q * 9, 186, T_FOLK); put1(s, 100, 60, KINDS[k]); go(s, 20); CHECK(s->nents == 1, "no event %d", k); Ent a = s->ents[0];
+        s = again(s); CHECK(s->nents == 1 && s->nfolk == (folk ? 4 : 0) + 0 * k, "event %d: %d, %d people after loading", k, s->nents, s->nfolk);
+        if (s->nents) { Ent b = s->ents[0]; CHECK(b.kind == a.kind && b.life == a.life && b.act == a.act && fabsf(b.x - a.x) < .01f && fabsf(b.y - a.y) < .01f && fabsf(b.vx - a.vx) < .01f && fabsf(b.vy - a.vy) < .01f && fabsf(b.hp - a.hp) < .01f, "event %d changed", k); }
+        size_t n = sand_save_size(s); uint8_t *d = malloc(n), *e = malloc(n); sand_save(s, d); Sand *o = sand_create(k % 2 ? 60 : 200, k % 3 ? 200 : 70, 4);
+        for (size_t cut = n - ENT_BYTES - 4; cut < n; cut++) { uint8_t *c = malloc(cut); memcpy(c, d, cut); CHECK(!sand_load(o, c, cut), "a cut-off event, %zu of %zu", cut, n); free(c); }
+        for (int r = 0; r < 120; r++) { memcpy(e, d, n); for (int q = 0; q < 1 + r % 6; q++) e[n - 5 - (size_t)(rnd(o) >> 8) % (ENT_BYTES + 1)] = (uint8_t)(rnd(o) >> 9); if (sand_load(o, e, n)) { go(o, 12); if (r % 8 == 0) sane(o, "damaged event"); } }
+        free(d); free(e); sand_free(o); sand_free(s);
+    }
+    int walked = 0, met = 0;                            // what a meteor leaves behind does not go on killing people for minutes
+    for (int seed = 1; seed <= 6; seed++) {
+        Sand *s = hamlet(seed, 200); sand_set_peaceful(s, true); for (int k = 0; k < 60; k++) { int x = 15 + k * 37 % 170; sand_paint(s, x - 8, 60, x + 8, 60, 3, M_BRICK); go(s, 60); }
+        put1(s, 100, 190, T_METEOR); go(s, 700); met += s->nfolk;
+        for (int t = 0; t < 9000; t++) { sand_step(s); news(s); *said = 0; if (t % 300 == 0) { int x = 15 + t / 300 * 53 % 170; sand_paint(s, x - 8, 60, x + 8, 60, 2, M_BRICK); } for (int q = 0; q < s->nfolk; q++) { Folk *p = &s->folk[q]; walked += !p->inside && p->hp < 7 && p->hp > 0 && s->cells[(int)p->y * s->stride + (int)p->x].type == M_LAVA; } }
+        sand_free(s);
+    }
+    printf("%d ticks of dying in lava, %d people\n", walked, met); CHECK(met > 20 && walked <= 3, "people walk into the lava, %d ticks", walked);
+}
 static void skyTest(void) {
     Sand *s = sand_create(120, 120, 1); static uint32_t a[120 * 120], g[4000]; int dark = 0, bright = 0; CHECK(sand_daylight(s) == 0, "night by default"); sand_set_sky(s, 0); CHECK(sand_daylight(s) > .9f, "starts in the morning");
     for (int k = 0; k < 60 * 240; k++) { sand_step(s); if (k % 240) continue; sand_render(s, a, g, false); int v = 0; for (int i = 0; i < 120 * 120; i += 7) v += (int)(a[i] >> 8 & 255); v /= 120 * 120 / 7; dark += v < 25; bright += v > 110; } CHECK(dark > 12 && bright > 25, "a day of %d dark and %d bright frames of 60", dark, bright);
@@ -250,7 +327,7 @@ static void wildTest(void) {                            // anything goes; nobody
     }
 }
 int main(int argc, char **argv) {
-    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"lively", livelyTest}, {"ruins", ruinsTest}, {"wild", wildTest}};
+    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"lively", livelyTest}, {"ruins", ruinsTest}, {"brigade", brigadeTest}, {"hang", hangTest}, {"growing", growingTest}, {"lasting", lastingTest}, {"wild", wildTest}};
     int ran = 0; for (size_t k = 0; k < sizeof T / sizeof *T; k++) if (argc < 2 || !strcmp(argv[1], T[k].name)) { T[k].run(); ran++; printf("%s: %s\n", T[k].name, fails ? "FAILED" : "ok"); }
     if (!ran) puts("unknown part");
     return fails || !ran;

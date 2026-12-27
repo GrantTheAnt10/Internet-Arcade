@@ -311,8 +311,8 @@ static void sabotage(Sand *s, Folk *p, Lot *b) {
     int i = y * s->stride + x; p->swing = 10; p->face = x > (int)p->x ? 1 : -1;
     if (abs(x - (int)p->x) > (age >= AGE_CITY ? 20 : 11) || !built(s, i)) return;
     int t = stuffOf(&s->cells[i]);
-    if (MAT[t].fuel || chance(s, 420)) {                // a torch: real fire, which burns what burns
-        ignite(s, i);
+    if (s->cells[i].type != M_BLOCK && (MAT[t].fuel || chance(s, 420))) {      // a torch: real fire, which burns what burns (masonry of coal would take the whole town along)
+        if (MAT[t].fuel) victim->razed -= 150; ignite(s, i);             // it spreads, so a few of them are plenty
         for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_EMPTY) spawn(s, i + s->d[k], M_FIRE);
         for (int k = 0; k < 5; k++) spark(s, p->x, p->y - 5, ((float)x - p->x) / 14, ((float)y - p->y + 5) / 14, 14 - k, rgb(255, 170 - k * 20, 50));
         return;
@@ -498,12 +498,27 @@ static void stepClans(Sand *s) {
 
 /* ---------- one person ---------- */
 static bool harmful(const Sand *s, int i) { int t = s->cells[i].type; return fiery(t) || deadly(t) || (t && s->temp[i] > 250) || (MAT[t].fuel && s->cells[i].aux); }
+// Where a step into column x ends: 0 fine, 1 fire or something red-hot, 2 lava, acid or the like. Looks down as far as they would fall.
+static int deathtrap(const Sand *s, int x, int y) {
+    int bad = 0;
+    for (int k = -4; k < 24 && y + k <= s->h; k++) {
+        if (y + k < 1) continue;
+        int i = (y + k) * s->stride + x; if (deadly(s->cells[i].type)) return 2;
+        if (s->temp[i] > 150 || harmful(s, i)) bad = 1;
+        if (k >= 0 && (firm(s, x, y + k) || cls(s, i) == LIQUID)) break;
+    }
+    return bad;
+}
 static void advance(Sand *s, Folk *p, int dir, float v) {
     float nx = p->x + (float)dir * v; int x = (int)p->x, cx = (int)nx, y = (int)p->y, up = 0; p->face = (int8_t)dir;
     if (cx == x) { p->x = nx; return; }
     if (cx < 1 || cx > s->w) return;
     while (up <= 2 && y - up >= 0 && firm(s, cx, y - up)) up++;
     if (up <= 2 && y - up >= 1) {
+        if (!p->mine && deathtrap(s, cx, y - up) > deathtrap(s, x, y)) {       // not another step: turn round, or give this errand up
+            if (p->job == FLEE) p->face = (int8_t)-dir; else if (p->job != MARCH && p->job != FIGHT && p->job != DOUSE && p->timer > 40) { p->timer = 40; if (p->tx >= 1 && p->tx <= s->w && s->shun[p->tx] < 200) s->shun[p->tx] += 30; }
+            return;
+        }
         p->x = nx; p->y -= (float)up; y -= up;
         for (int k = 0; k < 2 && !up && y < s->h && !firm(s, cx, y + 1) && cls(s, y * s->stride + cx) != LIQUID; k++, y++) p->y += 1;     // keep to the ground downhill
         return;
@@ -617,6 +632,46 @@ static bool illness(Sand *s, Folk *p, int x, int y) {   // false = did not make 
     p->by = 0; if (!p->inside) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx; if (xx < 1 || xx > s->w) continue; int i = y * s->stride + xx; if (s->cells[i].type == M_EMPTY) put(s, i, M_VIRUS); }     // and the virus goes on
     return false;
 }
+/* ---------- fire brigade ---------- */
+static bool alight(const Sand *s, int i) { const Cell *c = &s->cells[i]; return fiery(c->type) || (MAT[c->type].fuel && c->aux); }
+static bool hoses(const Sand *s, const Folk *p) { return s->clans[p->clan].age >= AGE_CITY; }
+// Fire in a building: whoever of the clan is near and not busy with worse comes running with a bucket, later with a hose.
+static void fireAlarm(Sand *s, int k) {
+    const Lot *b = &s->lots[k]; if (b->clan >= RUIN) return;
+    int n = 0; const int m = b->x + LOT / 2;
+    for (int t = 0; t < 24 && n < 3; t++) { int x = b->x + (int)(rnd(s) >> 9) % LOT, y = b->base - (int)(rnd(s) >> 9) % (b->base - b->top + 1); const Cell *c = &s->cells[y * s->stride + x]; n += MAT[c->type].fuel && c->aux; }
+    if (n < 2) return;                                  // sparks and torches do not count
+    Clan *c = &s->clans[b->clan]; int crew = 0, most = clamp(2 + c->pop / 10, 3, 9); bool fresh = true;
+    for (int q = 0; q < s->nfolk; q++) if (s->folk[q].job == DOUSE && s->folk[q].lot == k + 1) { crew++; fresh = false; }
+    for (; crew < most; crew++) {
+        Folk *best = NULL; float far = 110;
+        for (int q = 0; q < s->nfolk; q++) {
+            Folk *p = &s->folk[q]; float d = fabsf(p->x - (float)m);
+            if (p->clan != b->clan || p->mine || p->warrior || p->sick || p->rest || p->air || p->inside || p->veil || p->ladder || p->climb || p->hp < 50 || p->trait == COWARD || p->age < GROWN || elder(p) || p->job == DOUSE || p->job == FIGHT) continue;
+            if (d < far) { far = d; best = p; }
+        }
+        if (!best) break;
+        int side = best->x < (float)m ? -1 : 1; letGo(best, DOUSE, 900); best->lot = (uint8_t)(k + 1);
+        int x = m + side * (LOT / 2 + (hoses(s, best) ? 8 : 4) + crew * 2 % 7); best->tx = (int16_t)clamp(x, 2, s->w - 1);
+    }
+    char n1[24]; if (crew && fresh && quietFor(s, NEWS_FIGHT, 1200)) tell(s, NEWS_FIGHT, b->clan, "Fire! The %s run for %s", clanName(c, n1), c->age >= AGE_CITY ? "the hoses" : "water");
+}
+static void douse(Sand *s, Folk *p, int x, int y) {
+    const Lot *b = &s->lots[p->lot - 1]; const bool hose = hoses(s, p); if ((s->tick + (uint32_t)p->id) % (hose ? 3 : 9)) return;
+    const int high = hose ? 60 : 16, wide = hose ? 4 : 3;
+    for (int t = 0; t < 14; t++) {
+        int cx = b->x - 3 + (int)(rnd(s) >> 9) % (LOT + 6), cy = y + 2 - (int)(rnd(s) >> 9) % high; if (cx < 1 || cy < 1 || cx > s->w || cy > s->h || abs(cx - x) > 40 || !alight(s, cy * s->stride + cx)) continue;
+        p->face = cx > x ? 1 : -1; p->swing = 6; if (p->timer < 120) p->timer = 120;
+        for (int k = 0; k < 4; k++) spark(s, p->x + (float)p->face * 3, p->y - 4, ((float)cx - p->x) / 15 + frnd(s) * .1f, ((float)cy - p->y + 4) / 15 - .12f, 13 + k, k & 1 ? rgb(120, 190, 255) : rgb(210, 236, 255));
+        for (int dy = -wide; dy <= wide; dy++) for (int dx = -wide; dx <= wide; dx++) {
+            int xx = cx + dx, yy = cy + dy; if (xx < 1 || yy < 1 || xx > s->w || yy > s->h) continue;
+            int i = yy * s->stride + xx; Cell *c = &s->cells[i]; if (fiery(c->type)) put(s, i, M_SMOKE); else if (MAT[c->type].fuel && c->aux) c->aux = 0; else if (MAT[c->type].cls == LIQUID) continue;
+            s->temp[i] = fminf(s->temp[i], -15);      // soaked, or the neighbours would light it again at once
+            wake(s, i);
+        }
+        return;
+    }
+}
 static int beamUp(Sand *s, Ent *b, Folk *p);
 static void faceMonster(Sand *s, Ent *b, Folk *p);
 static void driveFolk(Sand *s, Folk *p, int x, int y, bool stands, float v);
@@ -685,7 +740,7 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     if (y > 2 && cls(s, (y - 2) * st + x) == LIQUID) p->y -= .3f;                                 // float
     if (mine) p->warrior = false;
     float v = (p->age < GROWN ? .38f : p->count && !p->warrior ? .42f : .5f) * (wet ? .5f : 1) * (p->trait == LAZY ? .8f : p->trait == DILIGENT ? 1.2f : 1) * (elder(p) ? .75f : 1);
-    if (!mine && p->job != FLEE && (s->tick + p->look) % 3 == 0 && (!p->warrior || p->hp < 45)) {            // danger nearby?
+    if (!mine && p->job != FLEE && (p->job != DOUSE || p->hp < 45) && (s->tick + p->look) % 3 == 0 && (!p->warrior || p->hp < 45)) {            // danger nearby?
         int fx = x + (int)(rnd(s) >> 8) % 19 - 9, fy = y - 3 + (int)(rnd(s) >> 8) % 13 - 6;
         if (fx >= 1 && fy >= 1 && fx <= s->w && fy <= s->h && harmful(s, fy * st + fx)) { p->job = FLEE; p->timer = 100; p->face = fx > x || (fx == x && (p->look & 1)) ? -1 : 1; }
     }
@@ -705,7 +760,6 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     case FLEE:
         if (--p->timer <= 0) { p->job = IDLE; p->timer = 30; break; }
         if ((x <= 2 && p->face < 0) || (x >= s->w - 1 && p->face > 0)) p->face = (int8_t)-p->face;
-        { int nx = x + p->face, q = nx >= 1 && nx <= s->w ? s->cells[y * st + nx].type : 0; if (deadly(q)) p->face = (int8_t)-p->face; }
         advance(s, p, p->face, .8f); break;
     case MARCH: stepWarrior(s, p, x, y, v); break;
     case FIGHT: stepBrawl(s, p, x, y); break;
@@ -750,6 +804,10 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
         if (--p->timer <= 0) { p->job = IDLE; p->timer = 60; break; }
         if (abs(away) > 0) { advance(s, p, dir, v); break; }
         buy(s, p); p->job = IDLE; p->timer = 200; break;       // assign() finds a use for it
+    case DOUSE:
+        if (!p->lot || --p->timer <= 0) { p->job = IDLE; p->lot = 0; p->timer = 10; break; }
+        if (abs(away) > 1) advance(s, p, dir, v * 1.7f);
+        douse(s, p, x, y); break;
     case MOVE:
         if (--p->timer <= 0 || abs(away) < 3) { p->job = IDLE; p->timer = 20; break; }
         advance(s, p, dir, v); break;
@@ -804,8 +862,10 @@ static void stepTown(Sand *s) {
     }
     if (s->nlots && s->tick % 8 == 0) {
         int k = (int)(s->tick / 8 % (uint32_t)s->nlots); Lot *b = &s->lots[k]; const int had = b->have; inspect(s, b);
-        if (upright && b->have < had - 3) b->hurt = 6;
-        if (b->hurt && (!upright || !settle(s, b))) b->hurt--;
+        if (b->have < had - 3) b->hurt = 6; else if (b->have < had && b->done && !b->hurt) b->hurt = 1;       // scaffolding holds what is unfinished
+        if (!s->nfolk && b->gap > 2 && !b->hurt) b->hurt = 1;        // nobody left to prop it up
+        if (b->hurt && upright && !settle(s, b)) b->hurt--;
+        if (upright) fireAlarm(s, k);
         b->adrift = !upright || !s->nfolk ? 0 : adrift(s, b) ? b->adrift + 100 : b->gap > 2 ? b->adrift + 1 : 0; if (b->adrift > 300 || b->adrift * s->nlots > 450) collapse(s, k);     // a minute to prop it up
     }
     if (s->tick % 8 == 0) for (int x = 1; x <= s->w; x++) if (s->shun[x]) s->shun[x]--;
@@ -874,6 +934,7 @@ bool sand_person(const Sand *s, int id, SandPerson *o) {
     case ENTER: snprintf(d, n, "Going inside"); break;
     case INSIDE: snprintf(d, n, c->enemy >= 0 ? "Sheltering at home" : "At home"); break;
     case FLEE: snprintf(d, n, "Running away"); break;
+    case DOUSE: snprintf(d, n, "Fighting a fire"); break;
     case TRADE: snprintf(d, n, "Off to trade for material"); break;
     case MOVE: snprintf(d, n, "Leaving to found a new home"); break;
     case FIGHT: snprintf(d, n, "In a fist fight with %s", foe ? foe : "somebody"); break;

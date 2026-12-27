@@ -85,7 +85,7 @@ static void saving(void) {
     sand_clear(a); fill(a, 0, 70, 99, 119, M_SAND); int sand = sand_count(a, M_SAND);
     sand_paint(a, 50, 55, 50, 55, 0, T_VORTEX); steps(a, 150);
     CHECK(sand_count(a, M_SAND) < sand - 300, "vortex test scene has nothing in the air");
-    sand_save(a, d); sand_load(b, d, n);
+    n = sand_save_size(a); free(d); d = malloc(n); sand_save(a, d); sand_load(b, d, n);        // the vortex goes along
     CHECK(sand_count(b, M_SAND) == sand, "saving mid-vortex kept %d of %d sand", sand_count(b, M_SAND), sand);
     free(d); sand_free(a); sand_free(b); sand_free(c);
 }
