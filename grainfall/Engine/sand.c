@@ -47,6 +47,7 @@ typedef struct {                    // a building and its strip of land
     int16_t x, base, top;           // first column, ground floor row, highest planned row
     int16_t low, lowGlass, hookX, hook, adrift, gap;
     int walls, glass, have, want;   // cells missing, cells standing, cells in the plan
+    int hurt;                       // it lost walls a moment ago: looks at what still holds it up, and no repairs yet
     uint8_t door, ajar;             // how far open, 0 to DOOR_OPEN, and ticks until it swings shut
     uint8_t clan, stage, floors, up, keep, look, theme;     // stage: the age it is built for; up: floors standing; keep: homes it offered before
     bool done;
@@ -341,6 +342,9 @@ static bool fling(Sand *s, int i, float vx, float vy) {
     return true;
 }
 static void ignite(Sand *s, int i);
+static int blockOf(int aux);
+static inline float toughness(const Cell *c);
+static void crumble(Sand *s, int i);
 static void explode(Sand *s, Boom b) {
     int rays = (int)(b.r * 8);
     uint32_t id = ++s->seenId;
@@ -351,7 +355,7 @@ static void explode(Sand *s, Boom b) {
             if (x < 1 || y < 1 || x > s->w || y > s->h) break;
             int i = y * s->stride + x, t = s->cells[i].type;
             if (s->seen[i] == id) { e -= s->seenCost[i]; continue; }
-            float cost = MAT[t].strength * (b.r > 60 && t != M_EDGE ? .35f : 1);
+            float cost = toughness(&s->cells[i]) * (b.r > 60 && t != M_EDGE ? .35f : 1);
             s->seen[i] = id; s->seenCost[i] = cost; e -= cost;
             if (e <= 0) { s->temp[i] += 150; heatUp(s, i); if (chance(s, 500)) ignite(s, i); break; }
             float f = 1 - d / b.r;
@@ -361,11 +365,12 @@ static void explode(Sand *s, Boom b) {
                 else if (frnd(s) < f * .7f) { spawn(s, i, frnd(s) < .82f ? M_FIRE : M_SMOKE); }
                 continue;
             }
+            if (t == M_BLOCK && MAT[blockOf(s->cells[i].aux)].flags & EXPLOSIVE) { crumble(s, i); t = s->cells[i].type; }
             if (MAT[t].flags & EXPLOSIVE) { detonate(s, i); continue; }
             if (d < b.r * .4f) { if (frnd(s) < .6f) spawn(s, i, M_FIRE); else put(s, i, M_EMPTY); continue; }
             if (t == M_CLONER || t == M_DRAIN) { put(s, i, M_EMPTY); continue; }
             if (t == M_STONE || t == M_BRICK) s->cells[i].type = M_GRAVEL;
-            else if (t == M_BLOCK) s->cells[i] = (Cell){(uint8_t)blockOf(s->cells[i].aux), 0, s->cells[i].tag, 0};
+            else if (t == M_BLOCK) crumble(s, i);
             else if (MAT[t].cls == STATIC) {
                 if (t == M_ICE) s->cells[i].type = M_SNOW;
                 else { put(s, i, woody(t) && chance(s, 300) ? M_ASH : M_EMPTY); continue; }
@@ -378,7 +383,14 @@ static void explode(Sand *s, Boom b) {
     s->shake = fmaxf(s->shake, fminf(1, b.r / 70)); if (b.r > 60) s->flash = 1; else s->flash = fmaxf(s->flash, b.r / 200);
     s->ev.boom = fmaxf(s->ev.boom, b.r);
 }
+// Walls made of something loose behave like what they are made of: masonry of coal burns, of gunpowder blows up, of sand
+// melts into glass and does not mind acid, of salt dissolves.
+static int blockOf(int aux) { return aux < M_COUNT && MAT[aux].cls == POWDER ? aux : M_SAND; }
+static inline int stuffOf(const Cell *c) { return c->type == M_BLOCK ? blockOf(c->aux) : c->type; }
+static inline float toughness(const Cell *c) { return c->type == M_BLOCK ? 1 + MAT[blockOf(c->aux)].strength * 2 : MAT[c->type].strength; }
+static void crumble(Sand *s, int i) { s->cells[i] = (Cell){(uint8_t)blockOf(s->cells[i].aux), 0, s->cells[i].tag, 0}; wake(s, i); }
 static void ignite(Sand *s, int i) {
+    if (s->cells[i].type == M_BLOCK && MAT[blockOf(s->cells[i].aux)].fuel) crumble(s, i);
     int t = s->cells[i].type;
     if (!MAT[t].fuel || s->cells[i].aux) return;
     if (MAT[t].flags & EXPLOSIVE) { detonate(s, i); return; }
@@ -583,12 +595,15 @@ static void growPlant(Sand *s, int i, int water) {
 }
 
 #include "stuff.inc"
+static void catchFire(Sand *s, int i) {                 // masonry next to a flame, sawdust sooner than coal
+    const Mat *m = &MAT[blockOf(s->cells[i].aux)]; if (m->fuel && chance(s, (uint32_t)(250 - m->ignite * .5f))) ignite(s, i);
+}
 static void updateCell(Sand *s, int i) {
     Cell *c = &s->cells[i]; int t = c->type; const Mat *m = &MAT[t];
     int nb = i + s->d[(rnd(s) >> 9 & 3) * 2], nt = s->cells[nb].type;     // one random side neighbour
 
     if (m->fuel && c->aux) {                                              // burning
-        wake(s, i); heatUp(s, i);
+        wake(s, i); heatUp(s, i); if (nt == M_BLOCK) catchFire(s, nb);
         s->temp[i] = fmaxf(s->temp[i], m->burn);
         if (nt == M_WATER || nt == M_BRINE) { c->aux = 0; s->temp[i] = 60; s->temp[nb] += 60; heatUp(s, nb); return; }
         if (nt == M_EMPTY && chance(s, t == M_COAL ? 120 : 260)) spawn(s, nb, M_FIRE);
@@ -603,7 +618,8 @@ static void updateCell(Sand *s, int i) {
     switch (t) {
     case M_FIRE: case M_BLUE_FIRE: case M_VIOLET_FIRE: case M_GREEN_FIRE:
         if (c->aux <= 1) { if (chance(s, 200)) put(s, i, M_SMOKE); else put(s, i, M_EMPTY); return; }
-        c->aux--; if (nt == M_WATER && chance(s, 500)) { put(s, i, M_EMPTY); return; }
+        c->aux--; if (nt == M_BLOCK) catchFire(s, nb);
+        if (nt == M_WATER && chance(s, 500)) { put(s, i, M_EMPTY); return; }
         break;
     case M_SMOKE:
         if (c->aux <= 1) { put(s, i, M_EMPTY); return; }
@@ -612,8 +628,8 @@ static void updateCell(Sand *s, int i) {
         if (c->aux) { c->aux--; wake(s, i); }
         break;
     case M_ACID:
-        for (int k = 0; k < 8; k += 2) if (!(MAT[s->cells[i + s->d[k]].type].flags & ACIDPROOF)) { wake(s, i); break; }
-        if (!(MAT[nt].flags & ACIDPROOF) && chance(s, (uint32_t)(140 / (1 + MAT[nt].strength)))) {
+        for (int k = 0; k < 8; k += 2) if (!(MAT[stuffOf(&s->cells[i + s->d[k]])].flags & ACIDPROOF)) { wake(s, i); break; }
+        if (!(MAT[stuffOf(&s->cells[nb])].flags & ACIDPROOF) && chance(s, (uint32_t)(140 / (1 + toughness(&s->cells[nb]))))) {
             put(s, nb, chance(s, 100) ? M_SMOKE : M_EMPTY);
             if (chance(s, 380)) { put(s, i, M_EMPTY); return; }
         }
@@ -622,6 +638,11 @@ static void updateCell(Sand *s, int i) {
         for (int k = 0; k < 8; k += 2) { int q = s->cells[i + s->d[k]].type; if (q == M_WATER || q == M_ICE || q == M_SNOW) { wake(s, i); break; } }
         if ((nt == M_WATER && chance(s, 50)) || ((nt == M_ICE || nt == M_SNOW) && chance(s, 20))) { spawn(s, nb, M_BRINE); put(s, i, M_EMPTY); return; }
         break;
+    case M_BLOCK:
+        if (c->aux != M_SALT) return;
+        for (int k = 0; k < 8; k += 2) if (s->cells[i + s->d[k]].type == M_WATER) { wake(s, i); break; }
+        if (nt == M_WATER && chance(s, 25)) { spawn(s, nb, M_BRINE); put(s, i, M_EMPTY); }
+        return;
     case M_PLANT:
         for (int k = 0; k < 8; k += 2) if (s->cells[i + s->d[k]].type == M_WATER) { wake(s, i); break; }
         if (c->vel) growStem(s, i);
@@ -642,7 +663,7 @@ static void updateCell(Sand *s, int i) {
     case M_FIREWORK: if (c->aux) { flyRocket(s, i); return; } break;
     case M_CEMENT: if (setCement(s, i, nb)) return; break;
     case M_VAPOR:
-        if (!(MAT[nt].flags & ACIDPROOF) && chance(s, (uint32_t)(50 / (1 + MAT[nt].strength)))) { put(s, nb, M_EMPTY); if (chance(s, 300)) { put(s, i, M_EMPTY); return; } }
+        if (!(MAT[stuffOf(&s->cells[nb])].flags & ACIDPROOF) && chance(s, (uint32_t)(50 / (1 + toughness(&s->cells[nb]))))) { put(s, nb, M_EMPTY); if (chance(s, 300)) { put(s, i, M_EMPTY); return; } }
         break;
     case M_CLONER:
         if (!c->aux) { if (pours(nt)) { c->aux = (uint8_t)nt; wake(s, i); } return; }
@@ -663,6 +684,11 @@ static void updateCell(Sand *s, int i) {
 /* ---------- heat ---------- */
 static void phaseChange(Sand *s, int i, float T) {
     int t = s->cells[i].type;
+    if (t == M_BLOCK) {
+        const int raw = blockOf(s->cells[i].aux);
+        if (MAT[raw].fuel && T > MAT[raw].ignite) ignite(s, i); else if (raw == M_SAND && T > 500) put(s, i, M_MOLTEN_GLASS); else if (T > 1500) put(s, i, M_LAVA);
+        return;
+    }
     if (MAT[t].fuel && T > MAT[t].ignite && !s->cells[i].aux) { ignite(s, i); return; }
     switch (t) {
     case M_WATER: if (T > 130) { put(s, i, M_STEAM); s->temp[i] = 120; } else if (T < -12) put(s, i, M_ICE); break;
@@ -670,7 +696,7 @@ static void phaseChange(Sand *s, int i, float T) {
     case M_STEAM: if (T < 70 && chance(s, 20)) put(s, i, M_WATER); break;
     case M_ICE: case M_SNOW: if (T > 25) put(s, i, M_WATER); break;
     case M_LAVA: if (T < 650) put(s, i, M_STONE); break;
-    case M_STONE: case M_GRAVEL: case M_BRICK: case M_BLOCK: if (T > (t == M_BRICK ? 2400 : 1500)) put(s, i, M_LAVA); break;
+    case M_STONE: case M_GRAVEL: case M_BRICK: if (T > (t == M_BRICK ? 2400 : 1500)) put(s, i, M_LAVA); break;
     case M_SAND: if (T > 500) put(s, i, M_MOLTEN_GLASS); break;
     case M_GLASS: if (T > 900) put(s, i, M_MOLTEN_GLASS); break;
     case M_MOLTEN_GLASS: if (T < 420) put(s, i, M_GLASS); break;

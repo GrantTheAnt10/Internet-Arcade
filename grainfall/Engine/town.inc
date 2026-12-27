@@ -118,7 +118,6 @@ static inline bool firm(const Sand *s, int x, int y) {
 }
 
 /* ---------- materials ---------- */
-static int blockOf(int aux) { return aux < M_COUNT && MAT[aux].cls == POWDER ? aux : M_SAND; }
 static int rawOf(const Cell *c) {       // what a cell is once it is in somebody's hands, 0 = cannot be carried
     switch (c->type) {
     case M_SAND: case M_STONE: case M_BRICK: case M_GUNPOWDER: case M_ICE: case M_SNOW: case M_WOOD: case M_COAL:
@@ -205,6 +204,40 @@ static bool fitOne(Sand *s, Lot *b, Folk *p) {
     return true;
 }
 
+// What a piece of a wall is once it has come loose: burning things go on burning, windows break, metal stays metal.
+static void fall(Sand *s, int i) {
+    Cell *c = &s->cells[i]; const bool alight = MAT[c->type].fuel && c->aux; int raw = rawOf(c); if (!raw) raw = c->type;
+    c->type = (uint8_t)(MAT[raw].cls == POWDER || raw == M_METAL || raw == M_GOLD || raw == M_TNT ? raw : raw == M_GLASS ? M_SAND : raw == M_ICE ? M_SNOW : MAT[raw].fuel ? M_COAL : M_GRAVEL);
+    c->aux = 0; if (alight) ignite(s, i);
+    fling(s, i, frnd(s) * .4f - .2f, 0);
+}
+// A damaged building: whatever no longer hangs together with the ground comes down, and so does everything above a floor
+// that has lost most of its walls.
+static bool settle(Sand *s, const Lot *b) {
+    uint8_t held[512 * LOT]; const int rows = b->base - b->top + 1;       // 60 floors at most, see maxFloors()
+    if (rows > 512) return false;
+    int weak = rows; bool fell = false, more = true;
+#define PIECE(x, up) (built(s, (b->base - (up)) * s->stride + b->x + (x)))
+    memset(held, 0, (size_t)(rows * LOT));
+    for (int up = 0; up < rows; up++) {
+        int want = 0, have = 0;
+        for (int x = 0; x < LOT; x++) {
+            int p = s->plan[(b->base - up) * s->stride + b->x + x] & 7; if (solidPlan(p) || p == P_GLASS) { want++; have += PIECE(x, up); }
+            if (PIECE(x, up) && firm(s, b->x + x, b->base - up + 1)) held[up * LOT + x] = 1;       // stands on something
+        }
+        if (have * 3 < want) { weak = up; break; }
+    }
+    while (more) {
+        more = false;
+        for (int pass = 0; pass < 2; pass++) for (int n = 0; n < weak * LOT; n++) {
+            int q = pass ? weak * LOT - 1 - n : n, x = q % LOT, up = q / LOT; if (held[q] || !PIECE(x, up)) continue;
+            for (int dy = -1; dy <= 1 && !held[q]; dy++) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < LOT && up + dy >= 0 && up + dy < weak && held[(up + dy) * LOT + x + dx]) { held[q] = 1; more = true; break; }
+        }
+    }
+    for (int up = 0; up < rows && s->ndebris < MAX_DEBRIS * 3 / 4; up++) for (int x = 0; x < LOT; x++) if ((up >= weak || (up < weak && !held[up * LOT + x])) && PIECE(x, up)) { fall(s, (b->base - up) * s->stride + b->x + x); fell = true; }
+#undef PIECE
+    return fell;
+}
 static void removeLot(Sand *s, int k) {
     drawPlan(s, &s->lots[k], true); s->nlots--;
     memmove(&s->lots[k], &s->lots[k + 1], (size_t)(s->nlots - k) * sizeof(Lot));
@@ -216,10 +249,7 @@ static bool adrift(const Sand *s, const Lot *b) { return s->street[b->x + LOT / 
 static void collapse(Sand *s, int k) {                  // what hangs in the air comes down, for somebody to use again
     const Lot *b = &s->lots[k]; int full = MAX_DEBRIS * 3 / 4;
     for (int y = b->base + FOOT < s->h ? b->base + FOOT : s->h; y >= b->top && s->ndebris < full; y--) for (int x = b->x; x < b->x + LOT; x++) {
-        int i = y * s->stride + x, p = s->plan[i] & 7; if (p && MAT[s->cells[i].type].cls == STATIC && fits(p, s->cells[i].type)) {
-            Cell *c = &s->cells[i]; int raw = rawOf(c); if (!raw) raw = c->type;         // rubble is loose, or it would hang there as before
-            c->type = (uint8_t)(MAT[raw].cls == POWDER ? raw : MAT[raw].fuel ? M_COAL : M_GRAVEL); c->aux = 0; fling(s, i, frnd(s) * .4f - .2f, 0);
-        }
+        int i = y * s->stride + x, p = s->plan[i] & 7; if (p && MAT[s->cells[i].type].cls == STATIC && fits(p, s->cells[i].type)) fall(s, i);
     }
     removeLot(s, k);
 }
@@ -348,7 +378,7 @@ static void assign(Sand *s, int who) {
         Lot *b = &s->lots[k]; int m = b->x + LOT / 2;
         if (m < s->lo) m = s->lo;
         if (m > s->hi) m = s->hi;
-        if (b->clan != who || m < b->x || m >= b->x + LOT) continue;             // any part within reach will do: rubble may block the rest
+        if (b->hurt || b->clan != who || m < b->x || m >= b->x + LOT) continue;             // any part within reach will do: rubble may block the rest
         if (adrift(s, b) || s->street[m] < b->base - 40) continue;
         walls[n] = b->walls; panes[n] = b->glass; list[n++] = k;
     }

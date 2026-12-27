@@ -310,7 +310,7 @@ static void sabotage(Sand *s, Folk *p, Lot *b) {
     Clan *victim = &s->clans[b->clan]; int age = s->clans[p->clan].age, x = b->x + (int)(rnd(s) >> 9) % LOT, y = b->base - (int)(rnd(s) >> 9) % (age >= AGE_CITY ? 34 : 13); if (y < 2) return;
     int i = y * s->stride + x; p->swing = 10; p->face = x > (int)p->x ? 1 : -1;
     if (abs(x - (int)p->x) > (age >= AGE_CITY ? 20 : 11) || !built(s, i)) return;
-    int t = s->cells[i].type;
+    int t = stuffOf(&s->cells[i]);
     if (MAT[t].fuel || chance(s, 420)) {                // a torch: real fire, which burns what burns
         ignite(s, i);
         for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_EMPTY) spawn(s, i + s->d[k], M_FIRE);
@@ -539,7 +539,7 @@ static void comeOut(Sand *s, Folk *p) {
 static void stepDoors(Sand *s) { for (int k = 0; k < s->nlots; k++) { Lot *b = &s->lots[k]; if (b->ajar) { b->ajar--; if (b->door < DOOR_OPEN) b->door++; } else if (b->door) b->door--; } }
 static bool goHome(Sand *s, Folk *p, int far) {
     int x = (int)p->x, best = -1;
-    for (int k = 0, at = s->nlots ? (int)(rnd(s) >> 8) % s->nlots : 0; k < s->nlots; k++) { int q = (at + k) % s->nlots; const Lot *b = &s->lots[q]; if (b->clan != p->clan || !homes(b)) continue; int d = abs(doorOf(b) - x); if (d < far) { far = d; best = q; if (d < 40) break; } }
+    for (int k = 0, at = s->nlots ? (int)(rnd(s) >> 8) % s->nlots : 0; k < s->nlots; k++) { int q = (at + k) % s->nlots; const Lot *b = &s->lots[q]; if (b->clan != p->clan || !homes(b) || b->hurt) continue; int d = abs(doorOf(b) - x); if (d < far) { far = d; best = q; if (d < 40) break; } }
     if (best < 0) return false;
     p->job = HOME; p->lot = (uint8_t)(best + 1); p->tx = (int16_t)doorOf(&s->lots[best]); p->timer = 900; return true;
 }
@@ -630,7 +630,7 @@ static bool stepFolk(Sand *s, Folk *p, bool upright) {
     if (p->inside) {
         const Lot *b = p->lot && p->lot <= s->nlots ? &s->lots[p->lot - 1] : NULL;
         if (mine) p->timer = fabsf(s->padX) > .4f || s->padY < -.4f || s->pad ? 0 : 60;
-        if (--p->timer <= 0 || !b || !homes(b) || !upright) { comeOut(s, p); p->job = IDLE; p->timer = 8; }
+        if (--p->timer <= 0 || !b || !homes(b) || b->hurt || !upright) { comeOut(s, p); p->job = IDLE; p->timer = 8; }
         if (p->hp < 100) p->hp += .1f;
         return p->hp > 0;
     }
@@ -803,7 +803,9 @@ static void stepTown(Sand *s) {
         if (s->tick % 5 == 0) for (int k = 0; k < SAND_CLANS; k++) { s->whose = (s->whose + 1) % SAND_CLANS; if (s->clans[s->whose].pop) { assign(s, s->whose); break; } }
     }
     if (s->nlots && s->tick % 8 == 0) {
-        int k = (int)(s->tick / 8 % (uint32_t)s->nlots); Lot *b = &s->lots[k]; inspect(s, b);
+        int k = (int)(s->tick / 8 % (uint32_t)s->nlots); Lot *b = &s->lots[k]; const int had = b->have; inspect(s, b);
+        if (upright && b->have < had - 3) b->hurt = 6;
+        if (b->hurt && (!upright || !settle(s, b))) b->hurt--;
         b->adrift = !upright || !s->nfolk ? 0 : adrift(s, b) ? b->adrift + 100 : b->gap > 2 ? b->adrift + 1 : 0; if (b->adrift > 300 || b->adrift * s->nlots > 450) collapse(s, k);     // a minute to prop it up
     }
     if (s->tick % 8 == 0) for (int x = 1; x <= s->w; x++) if (s->shun[x]) s->shun[x]--;

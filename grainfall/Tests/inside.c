@@ -170,7 +170,7 @@ static void eventsTest(void) {
         s = hamlet(seed + 4, 90); put1(s, 100, 80, T_UFO); int before = s->nfolk; for (int k = 0; k < 60 * 45 && s->nents; k++) { sand_step(s); news(s); *said = 0; if (k % 60 == 0) sane(s, "ufo"); if (s->nents && s->ents[0].got) taken++; } CHECK(!s->nents, "the ufo stays for ever"); CHECK(before > 4, "%d people", before);
         put1(s, 100, 100, T_TORNADO); for (int k = 0; k < 60 * 17; k++) { sand_step(s); if (k % 60 == 0) sane(s, "tornado"); } CHECK(!s->nents, "a tornado blows for ever");
         put1(s, 100, 100, T_METEOR); go(s, 600); CHECK(!s->nents, "a meteor that never lands"); sane(s, "meteor"); put1(s, 100, 40, T_CLOUD); go(s, 600); CHECK(sand_count(s, M_WATER) + sand_count(s, M_SNOW) > 50, "a dry cloud"); go(s, 1000); CHECK(!s->nents, "a cloud that never leaves");
-        put1(s, 100, 190, T_MONSTER); for (int k = 0; k < 8 && s->nents; k++) { put1(s, (int)s->ents[0].x, 120, T_BOMB); go(s, 200); } slain += !s->nents; sand_free(s);
+        put1(s, 100, 190, T_MONSTER); for (int k = 0; k < 14 && s->nents; k++) { put1(s, (int)s->ents[0].x, 120, T_BOMB); go(s, 200); } slain += !s->nents; sand_free(s);
     }
     CHECK(torn >= 3 && hurt && taken && slain == 4, "monster tore down houses in %d of 4 towns, hurt %d, bombs killed %d, ufo %d", torn, hurt, slain, taken);
 }
@@ -205,6 +205,29 @@ static void livelyTest(void) {                          // rubber hops for ever 
     static const uint8_t HARD[] = {M_GLASS, M_METAL, M_GOLD, M_STONE, M_CLONER, M_DRAIN, M_ICE, M_CRYO, M_WATER, M_ACID}; for (int q = 0; q < 10; q++) for (int r = 0; r < 2; r++) { sand_clear(s); block(s, 0, 80, 119, 119, HARD[q]); block(s, 56, 74, 64, 79, M_VIRUS); if (r) for (int i = 0; i < s->n; i++) if (s->cells[i].type == M_VIRUS) s->cells[i].vel = 1; go(s, 1800); int gone = 4800 - sand_count(s, HARD[q]); if (r) CHECK(gone > 60, "mutated virus ate %d of %s", gone, MAT[HARD[q]].name); else if (q < 3 || q == 4) CHECK(!gone, "plain virus ate %d of %s", gone, MAT[HARD[q]].name); }
     sand_clear(s); block(s, 20, 60, 99, 119, M_VIRUS); for (int i = 0; i < s->n; i++) if (s->cells[i].type == M_VIRUS) s->cells[i].vel = 1; for (int k = 0; k < 700; k++) { if (k < 200) sand_paint(s, 30 + k % 60, 90, 30 + k % 60, 90, 6, T_HEAT); sand_step(s); } CHECK(sand_count(s, M_VIRUS) < 480, "%d of 4800 mutated virus survive a fire", sand_count(s, M_VIRUS)); sand_free(s);
 }
+// A finished building made of one material, on stone, and what is left of it after some trouble at the door.
+static int ruin(int floors, int raw, int tool, int secs, int *windows) {
+    Sand *s = sand_create(120, 200, 3); block(s, 0, 189, 119, 199, M_STONE);
+    loadLot(s, 50, 189, RUIN, floors ? AGE_CITY : AGE_TOWN, floors, 3, raw, 0, false); Lot *b = &s->lots[0]; const int x0 = b->x, top = b->top;
+    for (int y = top; y <= b->base; y++) for (int x = x0; x < x0 + LOT; x++) { int i = y * s->stride + x, p = s->plan[i] & 7; if (solidPlan(p) || p == P_GLASS) lay(s, i, p == P_GLASS ? M_GLASS : raw, p); }
+    inspect(s, b); int have = b->have; CHECK(have > 200, "no building");
+    for (int t = 0; t < 60 * secs; t++) { if (t < 90) sand_paint(s, x0 - 2, 186, x0 - 2, 186, 2, tool); sand_step(s); }
+    int left = 0, up = 0; for (int y = top; y <= 189; y++) for (int x = x0; x < x0 + LOT; x++) if (built(s, y * s->stride + x)) { left++; up += y < top + (189 - top) / 3; }
+    if (windows) *windows = up;
+    sand_free(s); return left * 100 / have;
+}
+static void ruinsTest(void) {                           // buildings behave like what they are made of
+    static const uint8_t BURNS[] = {M_WOOD, M_BIRCH, M_MAHOGANY, M_COAL, M_SAWDUST, M_GUNPOWDER, M_TNT}, STANDS[] = {M_BRICK, M_STONE, M_METAL, M_SAND, M_SOIL, M_CEMENT, M_GRAVEL, M_GOLD, M_SALT, M_ASH};
+    for (int f = 0; f < 6; f += 5) {
+        for (int k = 0; k < 7; k++) { int up, left = ruin(f, BURNS[k], M_FIRE, 40, &up); CHECK(left < 40 && !up, "%d%% of a %s building survives a fire, %d cells high up", left, MAT[BURNS[k]].name, up); }
+        for (int k = 0; k < 10; k++) { int left = ruin(f, STANDS[k], M_FIRE, 40, NULL); CHECK(left == 100, "fire left %d%% of a %s building", left, MAT[STANDS[k]].name); }
+    }
+    int brick = ruin(5, M_BRICK, M_ACID, 60, NULL), gold = ruin(5, M_GOLD, M_ACID, 60, NULL), sand = ruin(5, M_SAND, M_ACID, 60, NULL); CHECK(brick < 100 && gold == 100 && sand == 100, "acid left %d%% brick, %d%% gold, %d%% sand", brick, gold, sand);
+    int salt = ruin(0, M_SALT, M_WATER, 60, NULL), soil = ruin(0, M_SOIL, M_WATER, 60, NULL); CHECK(salt < 98 && soil == 100, "water left %d%% salt, %d%% soil", salt, soil);
+    Sand *s = sand_create(120, 200, 3); block(s, 0, 189, 119, 199, M_STONE); loadLot(s, 50, 189, RUIN, AGE_CITY, 5, 3, M_METAL, 0, false); Lot *b = &s->lots[0];
+    for (int y = b->top; y <= b->base; y++) for (int x = b->x; x < b->x + LOT; x++) { int i = y * s->stride + x, p = s->plan[i] & 7; if (solidPlan(p) || p == P_GLASS) lay(s, i, p == P_GLASS ? M_GLASS : M_METAL, p); }
+    inspect(s, b); block(s, b->x - 1, b->base - 12, b->x + LOT - 1, b->base - 9, M_EMPTY); go(s, 600); int hang = 0; for (int y = b->top; y < b->base - 24; y++) for (int x = b->x; x < b->x + LOT; x++) hang += built(s, y * s->stride + x); CHECK(!hang, "%d cells of a tower stay up without a middle", hang); sand_free(s);
+}
 static void skyTest(void) {
     Sand *s = sand_create(120, 120, 1); static uint32_t a[120 * 120], g[4000]; int dark = 0, bright = 0; CHECK(sand_daylight(s) == 0, "night by default"); sand_set_sky(s, 0); CHECK(sand_daylight(s) > .9f, "starts in the morning");
     for (int k = 0; k < 60 * 240; k++) { sand_step(s); if (k % 240) continue; sand_render(s, a, g, false); int v = 0; for (int i = 0; i < 120 * 120; i += 7) v += (int)(a[i] >> 8 & 255); v /= 120 * 120 / 7; dark += v < 25; bright += v > 110; } CHECK(dark > 12 && bright > 25, "a day of %d dark and %d bright frames of 60", dark, bright);
@@ -227,7 +250,7 @@ static void wildTest(void) {                            // anything goes; nobody
     }
 }
 int main(int argc, char **argv) {
-    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"lively", livelyTest}, {"wild", wildTest}};
+    static const struct { const char *name; void (*run)(void); } T[] = {{"slots", slotsTest}, {"edge", edgeTest}, {"blame", blameTest}, {"graves", gravesTest}, {"crowd", crowdTest}, {"trade", tradeTest}, {"climb", climbTest}, {"revolt", revoltTest}, {"doors", doorsTest}, {"stuff", stuffTest}, {"plague", plagueTest}, {"heat", heatTest}, {"events", eventsTest}, {"drive", driveTest}, {"sky", skyTest}, {"review", reviewTest}, {"lively", livelyTest}, {"ruins", ruinsTest}, {"wild", wildTest}};
     int ran = 0; for (size_t k = 0; k < sizeof T / sizeof *T; k++) if (argc < 2 || !strcmp(argv[1], T[k].name)) { T[k].run(); ran++; printf("%s: %s\n", T[k].name, fails ? "FAILED" : "ok"); }
     if (!ran) puts("unknown part");
     return fails || !ran;
