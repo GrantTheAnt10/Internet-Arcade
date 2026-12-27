@@ -31,31 +31,37 @@ static void growStem(Sand *s, int i) {
     }
 }
 
-/* The virus falls and piles up like sand. It turns whatever it touches into more of itself, soft things sooner than hard
-   ones, and every grain with room beside it splits in two. Glass, metal, hot things and acid stop it, frost puts it to
-   sleep, fire runs through it faster than it can grow. */
+/* The virus falls and piles up like sand and never stops growing: every grain with room beside it splits in two sooner or
+   later, and whatever it touches turns into more of it, soft things sooner than hard ones. It does not wear out or die by
+   itself. Glass, metal and hot things stop it, frost puts it to sleep, fire runs through it faster than it grows.
+   Acid makes it mutate (`vel` = 1): it turns green, passes that on to the rest, eats through everything and ignores frost.
+   Only fire and heat still work. */
 static bool virusProof(int t) { return t == M_GLASS || t == M_METAL || t == M_GOLD || t == M_EDGE || t == M_CLONER || t == M_DRAIN || t == M_ACID || t == M_CRYO; }
 static bool prey(const Sand *s, int j) {
     const Cell *c = &s->cells[j]; int t = c->type;
     if (t == M_EMPTY || t == M_VIRUS || s->temp[j] > 90) return false;
     return !virusProof(t) && MAT[t].cls != GASEOUS && !(MAT[t].fuel && c->aux);
 }
-// `vel` counts how worn out it is: a little more each time it is passed on, a lot more each time it splits. So a speck
-// swells into a heap and digs a crater, but does not take the whole world. With nothing left to do it withers.
-#define VIRUS_REACH 48
-#define VIRUS_SPLIT 8
-static bool infect(Sand *s, int i, int nb) {            // true = it is gone
-    Cell *c = &s->cells[i]; bool food = false; const bool worn = c->vel >= VIRUS_REACH; if (!worn) for (int k = 0; k < 8 && !food; k += 2) food = prey(s, i + s->d[k]);
-    wake(s, i); if (!food && chance(s, 3) && (worn || chance(s, 200))) { put(s, i, chance(s, 200) ? M_ASH : M_EMPTY); return true; }
-    if (worn || s->temp[i] < -25) return false;
-    if (c->vel + VIRUS_SPLIT <= VIRUS_REACH && chance(s, 16)) {         // a buried one pushes its twin out at the top of the heap
-        int j = nb; if (s->cells[j].type == M_VIRUS) { j = i; for (int k = 0; k < 48 && s->cells[j].type == M_VIRUS; k++) j -= s->d[s->g]; }
-        if (s->cells[j].type == M_EMPTY && s->temp[j] < 90) { c->vel += VIRUS_SPLIT; put(s, j, M_VIRUS); s->cells[j].vel = c->vel; }
-    } else if (prey(s, nb) && chance(s, (uint32_t)(60 / (1 + MAT[s->cells[nb].type].strength * .8f)))) { int worse = c->vel + (cls(s, nb) == LIQUID ? 4 : 2); if (worse > VIRUS_REACH) worse = VIRUS_REACH;      // liquids thin it out
-        put(s, nb, M_VIRUS); s->cells[nb].vel = (uint8_t)worse; }
-    return false;
+// Only the skin of a heap grows, at a steady pace; what is buried goes to sleep.
+static bool craves(const Sand *s, int j, bool strong) {
+    const Cell *c = &s->cells[j]; int t = c->type;
+    if (t == M_VIRUS) return strong && !c->vel && !c->aux;
+    if (t == M_EMPTY) return s->temp[j] < 90;
+    if (t == M_ACID) return true;
+    return strong ? t != M_EDGE && s->temp[j] <= 90 && MAT[t].cls != GASEOUS && !(MAT[t].fuel && c->aux) : prey(s, j);
 }
-static void siftVirus(Sand *s, int i) {                 // movePowder() at a steady speed: `vel` is taken
+static void infect(Sand *s, int i, int nb) {
+    const bool strong = s->cells[i].vel; bool work = false;
+    for (int k = 0; k < 8 && !work; k += 2) work = craves(s, i + s->d[k], strong);
+    if (!work) return;
+    wake(s, i); if ((s->temp[i] < -25 && !strong) || !craves(s, nb, strong)) return;
+    int t = s->cells[nb].type; float hard = MAT[t].strength;
+    if (!chance(s, t == M_EMPTY ? (strong ? 100 : 28) : t == M_ACID || t == M_VIRUS ? 300 : (uint32_t)(strong ? 200 / (1 + hard * .3f) : 60 / (1 + hard * .8f)))) return;
+    if (t == M_ACID) s->cells[i].vel = 1;
+    if (t != M_VIRUS) put(s, nb, M_VIRUS);
+    s->cells[nb].vel = s->cells[i].vel;
+}
+static void siftVirus(Sand *s, int i) {                 // movePowder() at a steady speed, since new grains keep appearing in its way
     const int dg = s->d[s->g]; int j = i;
     for (int n = 3; n && isOpen(s, j + dg) && !squeezes(s, j, s->g); n--) j += dg;
     if (j != i) { swapCells(s, i, j); return; }

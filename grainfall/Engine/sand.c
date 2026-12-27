@@ -112,7 +112,7 @@ static const Mat MAT[M_COUNT] = {
     [M_CLONER]       = {"Cloner",    STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    204,162,20, 10},
     [M_DRAIN]        = {"Drain",     STATIC,  0,  0,  ACIDPROOF,               8,    .01f, .01f,   ROOM,  0,   0,   0,    92, 40, 128,10},
     [M_BLOCK]        = {"Masonry",   STATIC,  0,  0,  0,                       3,    .02f, .003f,  ROOM,  0,   0,   0,    200,170,90, 0},
-    [M_VIRUS]        = {"Virus",     POWDER,  78, 0,  0,                       .3f,  .08f, .004f,  ROOM,  140, 30,  900,  150,92, 226,40},
+    [M_VIRUS]        = {"Virus",     POWDER,  78, 0,  ACIDPROOF,               .3f,  .08f, .004f,  ROOM,  140, 30,  900,  150,92, 226,40},
     [M_SEED]         = {"Seeds",     POWDER,  60, 0,  0,                       .1f,  .08f, .004f,  ROOM,  0,   0,   0,    206,150,84, 44},
     [M_SOIL]         = {"Soil",      POWDER,  84, 0,  0,                       .3f,  .06f, .002f,  ROOM,  0,   0,   0,    104,68, 42, 26},
     [M_LEAF]         = {"Leaves",    POWDER,  8,  0,  0,                       .05f, .06f, .004f,  ROOM,  200, 16,  750,  122,196,58, 60},
@@ -631,7 +631,7 @@ static void updateCell(Sand *s, int i) {
         }
         if (nt == M_WATER && chance(s, 700)) { growPlant(s, i, nb); for (int k = 0; k < 8; k++) if (s->cells[i + s->d[k]].type == M_WATER && chance(s, 300)) { growPlant(s, i, i + s->d[k]); break; } }
         return;
-    case M_VIRUS: if (c->aux || !infect(s, i, nb)) siftVirus(s, i); return;
+    case M_VIRUS: if (!c->aux) infect(s, i, nb); siftVirus(s, i); return;
     case M_BAMBOO: if (!c->aux) growBamboo(s, i); return;
     case M_SEED: if (sprout(s, i)) return; break;
     case M_LEAF: if (flutter(s, i)) return; break;
@@ -649,7 +649,7 @@ static void updateCell(Sand *s, int i) {
         wake(s, i); if (nt == M_EMPTY && pours(c->aux) && chance(s, 420)) spawn(s, nb, c->aux);
         return;
     case M_DRAIN:
-        for (int k = 0; k < 8; k++) { int j = i + s->d[k], q = cls(s, j); if (q != NONE && q != STATIC) put(s, j, M_EMPTY); }
+        for (int k = 0; k < 8; k++) { int j = i + s->d[k], q = cls(s, j); if (q != NONE && q != STATIC && !(s->cells[j].type == M_VIRUS && s->cells[j].vel)) put(s, j, M_EMPTY); }
         return;
     }
     if (m->cls == POWDER) movePowder(s, i, false);
@@ -760,7 +760,7 @@ static void land(Sand *s, const Debris *p, int start) {
         int i = start + (k & 1 ? -(k + 1) / 2 : k / 2) * side;
         if (i < 0 || i >= s->n) continue;
         for (; s->cells[i].type != M_EDGE; i += up) if (isOpen(s, i)) {
-            s->cells[i] = p->c; s->cells[i].vel = s->cells[i].type == M_VIRUS ? VIRUS_REACH : 0; s->temp[i] = p->temp; wake(s, i); heatUp(s, i); return;     // scattered virus does not take root again
+            s->cells[i] = p->c; if (p->c.type != M_VIRUS) s->cells[i].vel = 0; s->temp[i] = p->temp; wake(s, i); heatUp(s, i); return;
         }
     }
 }
@@ -895,8 +895,7 @@ void sand_save(const Sand *s, uint8_t *o) {
     for (int y = 0; y < s->h; y++) for (int x = 0; x < s->w; x++, k++) {
         int i = at(s, x, y); int T = (int)lrintf(fmaxf(-300, fminf(8000, s->temp[i])));
         o[k] = s->cells[i].type; o[n + k] = s->cells[i].aux; o[2 * n + k] = s->cells[i].tag & 31;
-        if (s->cells[i].type == M_VIRUS) o[2 * n + k] |= (uint8_t)((s->cells[i].vel > 49 ? 7 : (s->cells[i].vel + 7) / 8) << 5);      // how worn out it is
-        if (s->cells[i].type == M_BOUNCY && s->cells[i].aux) o[2 * n + k] |= 32;       // really burning: older scenes kept its bounce there
+        if (s->cells[i].type == M_BOUNCY ? s->cells[i].aux : s->cells[i].type == M_VIRUS && s->cells[i].vel) o[2 * n + k] |= 32;       // rubber that really burns (older scenes kept its bounce in aux), or mutated virus
         o[3 * n + k] = (uint8_t)T; o[4 * n + k] = (uint8_t)((unsigned)T >> 8);
     }
     // grains in mid-air (a blast, a vortex) are saved in the nearest free cell
@@ -908,7 +907,7 @@ void sand_save(const Sand *s, uint8_t *o) {
                 size_t j = (size_t)(y * s->w + x);
                 if (o[j] != M_EMPTY) continue;
                 int T = (int)lrintf(fmaxf(-300, fminf(8000, p->temp)));
-                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = (uint8_t)((p->c.tag & 31) | (p->c.type == M_VIRUS ? 7 << 5 : p->c.type == M_BOUNCY && p->c.aux ? 32 : 0));
+                o[j] = p->c.type; o[n + j] = p->c.aux; o[2 * n + j] = (uint8_t)((p->c.tag & 31) | ((p->c.type == M_BOUNCY && p->c.aux) || (p->c.type == M_VIRUS && p->c.vel) ? 32 : 0));
                 o[3 * n + j] = (uint8_t)T; o[4 * n + j] = (uint8_t)((unsigned)T >> 8);
                 done = true; break;
             }
@@ -924,8 +923,9 @@ bool sand_load(Sand *s, const uint8_t *p, size_t len) {
         size_t k = (size_t)y * (size_t)w + (size_t)x;
         if (!inside(s, x + ox, y + oy) || p[k] == M_EDGE || p[k] >= M_COUNT) continue;
         int i = at(s, x + ox, y + oy);
-        s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0}; if (p[k] == M_VIRUS) s->cells[i].vel = (uint8_t)((p[2 * n + k] >> 5) * 8);
+        s->cells[i] = (Cell){p[k], p[n + k], p[2 * n + k] & 31, 0};
         if (p[k] == M_BOUNCY && !(p[2 * n + k] & 32)) s->cells[i].aux = 0;
+        if (p[k] == M_VIRUS && p[2 * n + k] & 32) s->cells[i].vel = 1;
         s->temp[i] = (float)(int16_t)(p[3 * n + k] | p[4 * n + k] << 8);
     }
     loadTown(s, p + n * 5, len - 8 - n * 5, ox, oy);
@@ -1042,6 +1042,7 @@ static bool levelRects(const Sand *s, Rect *paint, Rect *goal);
 #include "events.inc"
 #include "drive.inc"
 
+static uint32_t toxic(uint32_t v) { int r = (int)(v & 255), g = (int)(v >> 8 & 255); return rgb(r * 3 / 5 - 10, r + 30, g / 3); }      // mutated virus
 void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
     drawInit(); if ((skyMode(s) ? -skyMode(s) : s->clock / 40) != s->skyAt) makeSky(s);
     s->daylit = sand_daylight(s) > .6f;
@@ -1061,6 +1062,7 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
                 v = rgb((int)(v & 255) + e, (int)(v >> 8 & 255) + e * 2 / 5, (int)(v >> 16 & 255) + e / 10); q[0] += (float)e * .035f; q[1] += (float)e * .012f;
             } else if (c[x].aux && (MAT[t].flags & CONDUCTS)) { v = rgb(170, 215, 255); q[0] += 3; q[1] += 6; q[2] += 11; }
             else if (t == M_ACID) q[1] += 1.5f;
+            else if (t == M_VIRUS && c[x].vel) { if (!c[x].aux) v = toxic(v); q[0] += .5f; q[1] += 2.2f; q[2] += .2f; }
             else if (t == M_VIRUS) { q[0] += .8f; q[1] += .3f; q[2] += 1.6f; }
             if (t == M_WATER && ((c[x - 1].type == M_FISH && c[x - 1].aux & 128) || (c[x + 1].type == M_FISH && !(c[x + 1].aux & 128)))) { const Cell *f = c[x - 1].type == M_FISH && c[x - 1].aux & 128 ? &c[x - 1] : &c[x + 1]; v = mix(shade(M_FISH, 0, f->tag & 31, 0, 0, 0), v, 90); }      // its tail
             else if (T[x] < -40 && t != M_CRYO && MAT[t].cls != GASEOUS) v = mix(v, rgb(190, 226, 255), (int)fminf(170, (-40 - T[x]) * 1.6f));      // frost
@@ -1073,7 +1075,7 @@ void sand_render(Sand *s, uint32_t *px, uint32_t *glow, bool thermal) {
     for (int k = 0; k < s->ndebris; k++) {
         const Debris *p = &s->debris[k]; int x = (int)p->x - 1, y = (int)p->y - 1; if (!inside(s, x, y)) continue;
         if (thermal) { px[y * w + x] = thermalLut[thermalIndex(p->temp)]; continue; }
-        uint32_t v = shade(p->c.type, p->c.aux, p->c.tag & 31, x, y, s->tick);
+        uint32_t v = shade(p->c.type, p->c.aux, p->c.tag & 31, x, y, s->tick); if (p->c.type == M_VIRUS && p->c.vel && !p->c.aux) v = toxic(v);
         if (p->temp > 450) { v = rgb((int)(v & 255) + 120, (int)(v >> 8 & 255) + 50, (int)(v >> 16 & 255)); addGlow(s, x, y, 9, 4, 0); }
         px[y * w + x] = v;
     }

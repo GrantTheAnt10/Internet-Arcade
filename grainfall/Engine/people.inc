@@ -614,7 +614,7 @@ static bool illness(Sand *s, Folk *p, int x, int y) {   // false = did not make 
     p->hp -= .13f + (float)((uint32_t)p->id * 37 % 8) * .025f;
     if (!p->inside && (s->tick + (uint32_t)p->id) % 20 == 0) for (int k = 0; k < s->nfolk; k++) { Folk *q = &s->folk[k]; if (q != p && !q->inside && fabsf(q->x - p->x) < 5 && fabsf(q->y - p->y) < 5 && chance(s, 110)) catchIt(s, q); }
     if (p->hp > 0) return true;
-    p->by = 0; if (!p->inside) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx; if (xx < 1 || xx > s->w) continue; int i = y * s->stride + xx; if (s->cells[i].type == M_EMPTY) { put(s, i, M_VIRUS); s->cells[i].vel = VIRUS_REACH - 8; } }     // and the virus goes on
+    p->by = 0; if (!p->inside) for (int dx = -1; dx <= 1; dx++) { int xx = x + dx; if (xx < 1 || xx > s->w) continue; int i = y * s->stride + xx; if (s->cells[i].type == M_EMPTY) put(s, i, M_VIRUS); }     // and the virus goes on
     return false;
 }
 static int beamUp(Sand *s, Ent *b, Folk *p);
